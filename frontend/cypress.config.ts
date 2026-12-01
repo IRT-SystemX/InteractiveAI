@@ -4,6 +4,9 @@ import { defineConfig } from 'cypress'
 export default defineConfig({
   e2e: {
     specPattern: 'cypress/e2e/**/*.{cy,spec}.{js,jsx,ts,tsx}',
+    // railway.cy.ts needs a running platform and Railway simulator (usecases_examples/Railway/README.md
+    // §2.3), so it only runs when a deployment is given with CYPRESS_BASE_URL, not on CI's preview server
+    excludeSpecPattern: process.env.CYPRESS_BASE_URL ? [] : ['cypress/e2e/railway.cy.ts'],
     baseUrl: 'http://localhost:4173',
     chromeWebSecurity: false,
     // screenshots and a video of every run (gitignored), for the visual checks of the Railway plan
