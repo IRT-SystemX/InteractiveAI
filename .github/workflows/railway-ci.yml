@@ -66,7 +66,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r usecases_examples/Railway/devstack/requirements.txt
-          pip install pytest pytest-mock
+          pip install pytest pytest-mock requests-mock
 
       - name: Run the Railway tests of each service
         env:
