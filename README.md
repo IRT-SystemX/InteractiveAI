@@ -40,6 +40,8 @@ It is a prototype of a bi-directional virtual assistant, open in terms of indust
 
 As it is designed, the platform is generic, it can be used for different use cases. As an example, the use case of managing **power line** overloads at **PowerGrid** (Réseau de Transport d'Electricité français) is provided. To install and run the PowerGrid simulator, please refer to the detailed guide available in the file PowerGrid simulator's [README](/usecases_examples/PowerGrid/README.md). This guide provides specific instructions for setting up and running the PowerGrid use case.
 
+A second example is the **Railway** dispatcher experiment: six scripted Flatland scenarios, played by a simulator next to the platform, in which a participant resolves dispatching conflicts with the platform's recommendations ("Empfehlungsmodus") or by choosing a train and an action ("Ko-Lernen"). Its simulator, dev stack and deployment are described in the Railway [README](/usecases_examples/Railway/README.md).
+
 The platform uses the project **OperatorFabric** for notification management.
 
 
@@ -83,12 +85,20 @@ Key variables (see `.secrets.example` for all options and per-environment values
 
 - `VITE_POWERGRID_SIMU` — the frontend's simulator endpoint. Use the same-origin proxy
   value `/powergrid-simu` (avoids CORS); set it to `false` to disable the PowerGrid UI.
-  `VITE_RAILWAY_SIMU` / `VITE_ATM_SIMU` are the equivalents for the other use cases.
-- `POWERGRID_SIMU_UPSTREAM` — where nginx actually forwards `/powergrid-simu/`. This is the
-  only value that changes per environment:
+  `VITE_RAILWAY_SIMU` / `VITE_ATM_SIMU` are the equivalents for the other use cases; the
+  Railway simulator's proxy value is `/railway-simu`.
+- `POWERGRID_SIMU_UPSTREAM` — where nginx actually forwards `/powergrid-simu/`:
   - Local dev : `http://host.docker.internal:5122/` (simulator container on the host)
   - LAN       : `http://192.168.208.61:5100/`
-  - Public/k8s: handled by `nginx-kubernetes.conf` via the helm chart (not this variable)
+  - Public/k8s: same variable, set as an env var on the **frontend pod** (see
+    `deploy-chart/values.ovh.yaml`).
+- `RAILWAY_SIMU_UPSTREAM` — where nginx forwards `/railway-simu/`, the Railway simulator
+  (default `http://host.docker.internal:5124/`, the simulator's own compose on the same host; see
+  [the Railway README](/usecases_examples/Railway/README.md#3-deployment)).
+- `COGNITIVE_TOKEN` — bearer token for the INESCTEC cognitive API. nginx attaches it to
+  every `/cognitive-api/` request, so the frontend never sees it. It used to be
+  `VITE_COGNITIVE_TOKEN`, a build-time value inlined into the public JS bundle; that meant
+  any visitor could read it and rotating it required a full image rebuild.
 - `RL_AGENT_API_URL` / `RL_AGENT_API_TOKEN` — the deep expert agent that powers PowerGrid
   recommendations (see [The PowerGrid expert agent API](#the-powergrid-expert-agent-api) below to
   install it). A token is required in every mode:
@@ -104,6 +114,52 @@ Key variables (see `.secrets.example` for all options and per-environment values
 > in [InteractiveAI/usecases_examples/PowerGrid/](/usecases_examples/PowerGrid/README.md).
 >
 > 
+### How runtime nginx configuration works
+
+`POWERGRID_SIMU_UPSTREAM`, `RAILWAY_SIMU_UPSTREAM` and `COGNITIVE_TOKEN` are **runtime** values, not
+build-time ones. They appear in the nginx config as `__NAME__` placeholders, and
+`frontend/start-webui.sh` substitutes them from the matching env var when the container
+starts. Changing one is: update the env var (or the k8s secret) and restart the
+frontend — no image rebuild.
+
+To add another: give it a default in `start-webui.sh`, append its name to `SUBST_VARS`, and
+use `__NAME__` in the config. If a placeholder survives substitution the container exits
+with the name of the missing variable, and the generated config is checked with `nginx -t`
+before the daemon starts — so a misconfiguration fails loudly at startup instead of
+producing a silently broken proxy.
+
+`REQUIRED_VARS` (space- or comma-separated) lists the variables that must be **non-empty**;
+an empty one aborts startup. It is opt-in because an absent value is not always wrong —
+local dev runs the whole stack with no cognitive token and just loses that panel — whereas
+on a public deploy an empty token means nginx sends `Bearer ` with nothing after it and
+every `/cognitive-api/` call 401s while the pod still reports itself healthy.
+`deploy-chart/values.ovh.yaml` therefore sets `REQUIRED_VARS=COGNITIVE_TOKEN`, so the pod
+crashloops with the reason in its log and k8s keeps the previous pod serving.
+
+Two ordering rules follow from all of this, and breaking the first is what silently broke
+`/cognitive-api/` once already:
+
+- **Never push a conf ahead of the pod that has to substitute it.** A placeholder the
+  running image does not know is left in the config *literally* and goes out in the proxied
+  request. `deploy-chart/apply-nginx-conf.sh` now refuses to push in that case: it checks
+  every `__NAME__` in the conf against the deployment's env, and resolves `secretKeyRef`s
+  to confirm the secret and key actually exist.
+- **Verify the config nginx loaded, not the ConfigMap.** nginx runs with an explicit
+  `-c /personal-conf/nginx.conf`; a bare `nginx -T` re-reads `/etc/nginx/nginx.conf` and the
+  raw ConfigMap mount, where `proxy_pass __POWERGRID_SIMU_UPSTREAM__;` is not a valid URL —
+  so it exits non-zero and prints nothing, which reads as a missing location.
+
+Two things to keep in mind:
+
+- **In k8s the config does not come from the image.** The `cab-assistant-platform-config`
+  ConfigMap is mounted over `/etc/nginx/conf.d` and **overrides** the `default.conf` baked
+  into the image, so every placeholder and every `location` must be present in the ConfigMap
+  too (`deploy-chart/apply-nginx-conf.sh` pushes just that key). A missing
+  `/powergrid-simu/` location, for instance, lets the apply POST fall through to the static
+  `location /`, and nginx answers 405.
+- **nginx reads `conf.d` only at startup**, so restart the frontend after any change:
+  `kubectl -n cab rollout restart deploy/cab-frontend`.
+
 2. **Run InteractiveAI assistant**
 ```sh
 cd config/dev/cab-standalone
@@ -195,6 +251,9 @@ containers via `host.docker.internal`:
 * PowerGrid simulator (provided example): 5122
 * PowerGrid expert agent API: 5123
 
+The Railway simulator runs the same way, in its own compose on the host:
+* Railway simulator: 5124
+
 ### Authentication data
 
 For a development environment, the system uses predefined initial data for Keycloak setup.
@@ -207,6 +266,9 @@ Some examples of credentials:
 | `admin`          | `test`   |
 | `powergrid_user` | `test`   |
 | `railway_user`   | `test`   |
+
+`railway_user` is also the one login of the Railway experiment's participants: each login's trace
+session id identifies the participant's session (see the Railway [README](/usecases_examples/Railway/README.md#3-deployment)).
 | `atm_user`       | `test`   |
 
 

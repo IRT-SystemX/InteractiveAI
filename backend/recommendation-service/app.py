@@ -9,11 +9,12 @@ from config import DevConfig, ProdConfig, TestConfig
 config_mapping = {"dev": DevConfig, "test": TestConfig, "prod": ProdConfig}
 
 
-def create_app(config_mode):
+def create_app(config_mode, **config_overrides):
     logger.info(f"starting recommendation-service in {config_mode} mode")
     app = APIFlask("recommendation-service")
     app.register_blueprint(api_bp)
     app.config.from_object(config_mapping.get(config_mode, DevConfig))
+    app.config.update(config_overrides)
 
     # Create the application context
     app_ctx = app.app_context()

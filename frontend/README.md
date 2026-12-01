@@ -20,6 +20,12 @@ The platform make use of the project OperatorFabric for notification management 
       </ul>
     </li>
     <li>
+      <a href="#post-logout-survey">Post-logout survey</a>
+      <ul>
+        <li><a href="#changing-the-questionnaires">Changing the questionnaires</a></li>
+      </ul>
+    </li>
+    <li>
       <a href="#project-setup">Project Setup</a>
       <ul>
         <li><a href="#compile-and-hot-reload-for-development">Compile and Hot-Reload for Development</a></li>
@@ -104,6 +110,18 @@ type EntitiesTypes = {
 } as const
 ```
 
+### An extra language for your entity
+
+The platform's languages are `SUPPORT_LOCALES` (`en`, `fr`, in `src/plugins/i18n.ts`): every entity has
+an `en.json` and an `fr.json`, and `views/CAB.vue` switches to `<language>-<entity>` (e.g. `fr-PowerGrid`)
+by the browser's language. An entity can add a language of its own without a file for every entity: put
+it in its `locales/` (e.g. `de.json`) and register it as `<language>-<entity>` with
+`i18n.global.mergeLocaleMessage()`, from a module its panels import. vue-i18n then looks up
+`de-ENTITY`, then `de`, then the fallback `en`, so the file also holds the platform texts the entity's
+page shows (header, feed, assistant). Railway does this for German (`src/entities/Railway/i18n.ts`);
+its test checks that `de.json` has every key of the platform's and Railway's `en.json`. Pages outside
+an entity (login, post-logout survey) stay in the platform's languages.
+
 ### Type Support for your custom entity
 
 In `src/entities/ENTITY/types.ts`, you can define your custom types as follow:
@@ -118,6 +136,64 @@ export type ENTITY = {
 
 It is also the right place to define your other custom types.  
 You can then import and add your types to `src/config.ts` (cf. [Adding your custom entity](#adding-your-custom-entity))
+
+## Post-logout survey
+
+When an operator logs out, the platform hands them the HMI questionnaire chain
+served from `public/surveys/` (files taken from the
+[hmisurveys](https://github.com/AI4REALNET/hmisurveys) repository, `html/`). `surveychainer.html`
+plays the questionnaires one after another in an iframe and, on _Finish_,
+downloads the aggregated answers as a JSON file - exactly as it does when opened
+standalone.
+
+The operator never types their identity: `Navbar.vue` reads the current trace
+session id and use case **before** `logout()` clears them, queues them with
+`utils/survey.ts`, and the `/survey` view opens
+
+```
+/surveys/surveychainer.html?participant=<trace session id>&condition=<use case>
+```
+
+so both fields are prefilled and hidden - only _Start_ is left to press.
+
+The session report (`exportTraceSession`) still writes its JSON and HTML files
+on logout, but it no longer opens itself in a new tab there: that tab takes the
+focus, and an operator who did not notice the survey behind it never took it.
+The report is held back (`openSummary: false`) and offered once the
+questionnaire is over — _Delete the remaining alerts?_ → survey → _Open the
+session report?_ — so the full order is
+
+1. `Navbar.leave` exports the session, keeping the report in memory.
+2. The operator answers the questionnaire, or skips it.
+3. The survey page asks whether to open the report, then returns to the login
+   page.
+
+Logging out without a recorded session skips both steps and opens the report
+immediately, as it always did.
+
+### Changing the questionnaires
+
+The chain lives at the top of `public/surveys/surveychainer.html`:
+
+- `DEFAULT_CHAIN` - the chain every use case plays today.
+- `CHAINS` - per-use-case chains, keyed by the `condition` sent by the platform
+  (`PowerGrid`, `ATM`, `Railway`). Add an entry to give one use case its own
+  questionnaires; use cases without an entry keep `DEFAULT_CHAIN`.
+
+`CHAINS.Railway` holds one questionnaire in German, the reflection questions of
+the Railway dispatcher experiment (`railway/reflection.html`, free text, all
+optional), played once after the Experiment. Unlike the other questionnaires it
+is InteractiveAI's own page, not one from hmisurveys. The Railway page's start
+dialog tells the participant to log out at the end, which opens it.
+
+Adding a questionnaire means copying its file from the hmisurveys repository
+into `public/surveys/` (keeping the folder layout the URLs use) and listing it in
+the relevant chain. A questionnaire must post its answers to `window.parent`,
+not `window.top`: the chainer is itself embedded in the InteractiveAI page.
+
+The vendored questionnaires stay under their own **GPL-3.0** license, not the
+MPL-2.0 of the rest of the frontend; `public/surveys/NOTICE.md` records where
+each file comes from and every change made to it.
 
 ## Project Setup
 
@@ -161,6 +237,13 @@ But it's still recommended to test the production build with `test:e2e` before d
 ```sh
 npm run build
 npm run test:e2e
+```
+
+The Railway page has its own spec with named screenshots and a video, run against the Railway dev
+stack (see [`usecases_examples/Railway/README.md`](../usecases_examples/Railway/README.md#23-screenshots-and-video)):
+
+```sh
+CYPRESS_BASE_URL=http://localhost:3200 npx cypress run --spec cypress/e2e/railway.cy.ts
 ```
 
 ### Lint with [ESLint](https://eslint.org/)

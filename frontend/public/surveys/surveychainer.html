@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Survey Chain Orchestrator</title>
+    <style>
+        html, body {
+            height: 100%;
+        }
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 24px;
+            background: #f9f9f9;
+            text-align: center;
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+        }
+        /* The chain fills whatever height it is given (a browser tab or the
+           InteractiveAI survey page) rather than overflowing it. */
+        #part1 {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            min-height: 0;
+        }
+        iframe {
+            width: 100%;
+            flex: 1;
+            min-height: 0;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+        .hidden { display: none; }
+        .btn {
+            align-self: center;
+            margin-top: 25px;
+            padding: 10px 20px;
+            border: none;
+            background: #007acc;
+            color: #fff;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        .btn:hover { background: #005fa3; }
+        #progress { margin-bottom: 15px; font-weight: bold; }
+        #languageChoice { display: flex; justify-content: center; align-items: center; gap: 10px; margin-bottom: 15px; }
+        #languageChoice.hidden { display: none; }
+        #languageSelect { font-size: 16px; padding: 6px 10px; border-radius: 6px; border: 1px solid #ccc; min-width: 160px; }
+    </style>
+</head>
+<body>
+
+<section id="part1">
+    <h1>Survey Session</h1>
+    <p id="progress">Press Start button below</p>
+
+    <!-- Participant info fields (shown only if ParticipantID == true) -->
+    <div id="participantInfo" style="display:none; margin-bottom:20px; padding:10px; background:#eef; border-radius:6px;">
+        <label for="pid"><strong>Participant ID:</strong></label>
+        <input type="text" id="pid" placeholder="e.g. P001" style="margin-right:15px;">
+
+        <label for="cond"><strong>Condition ID:</strong></label>
+        <input type="text" id="cond" placeholder="e.g. C_AutoAI">
+    </div>
+
+    <!-- Language choice, shown when the use case's chain exists in several languages -->
+    <div id="languageChoice" class="hidden">
+        <label for="languageSelect" id="languageLabel">Language</label>
+        <select id="languageSelect"></select>
+    </div>
+
+    <iframe id="surveyFrame" src="" allow="clipboard-write"></iframe>
+
+    <button id="startBtn" class="btn">Start</button>
+    <button id="downloadBtn" class="btn hidden">Finish</button>
+</section>
+
+<section id="resultsSection" class="hidden">
+</section>
+
+<script>
+    // =============================================================
+    // === GLOBAL CONTROL BOOLEANS =================================
+    // =============================================================
+    const fileDownload = true;       // Set to true to auto-download JSON
+    const ParticipantID = true;      // Set to true to show Participant/Condition fields
+
+    // =============================================================
+    // === HOST-SUPPLIED IDENTITY ==================================
+    // =============================================================
+    // InteractiveAI embeds this chainer and passes the operator's identity in
+    // the query string: ?participant=<trace session id>&condition=<use case>.
+    // Both fields are then prefilled and hidden - the operator only presses
+    // Start. Opened standalone (no params), the chainer asks for them as before.
+    const surveyParams = new URLSearchParams(window.location.search);
+    const prefill = {
+        id: (surveyParams.get("participant") || "").trim(),
+        condition: (surveyParams.get("condition") || "").trim()
+    };
+    const autofilled = !!(prefill.id && prefill.condition);
+
+    // =============================================================
+    // === SURVEY CHAIN CONFIGURATION ===============================
+    // =============================================================
+    // Chain played when the condition has no entry of its own below.
+    const DEFAULT_CHAIN = [
+        { name: "System Understanding & Confidence", url: "./understanding/understanding.html" },
+        { name: "UEQ – User Experience Questionnaire", url: "./experience/ueq_short.html" },
+        { name: "Van der Laan Acceptance", url: "./acceptance/vanderlaan.html" },
+        { name: "Modified Cooper–Harper Workload", url: "./workload/mch.html" }
+    ];
+
+    // Per-use-case chains, keyed by the condition InteractiveAI sends (the
+    // entity name: PowerGrid, ATM, Railway); the others play the default chain.
+    // Add one with its questionnaires, e.g. ATM: [{ name: "...", url: "./workload/nasa_tlx.html" }].
+    const CHAINS = {
+        // AI4REALNET power grid evaluation, in the language the operator picks:
+        // the chains of ai4realnet/ai4realnet-user-studies/power-grid-evaluation[-fr].html
+        PowerGrid: {
+            fr: [
+                { name: "ATAI", url: "./ai4realnet/ai-acceptability-trust-trustworthiness/atai-fr.html" },
+                { name: "Score d’adhésion (Réseau électrique)", url: "./ai4realnet/ai-acceptability-trust-trustworthiness/agreement-score-power-grid-fr.html" },
+                { name: "Importance des modifications humaines (Réseau électrique)", url: "./ai4realnet/social-technical-decision-quality/significance-human-revisions-power-grid-fr.html" },
+                { name: "Originalité des recommandations (Réseau électrique)", url: "./ai4realnet/social-technical-decision-quality/perceived-decision-novelty-power-grid-fr.html" },
+                { name: "Déqualification des opérateurs (Réseau électrique)", url: "./ai4realnet/long-term-consequences/reflection-on-operator-deskilling-power-grid-fr.html" },
+                { name: "Adoption à long terme", url: "./ai4realnet/long-term-consequences/predicted-long-term-adoption-fr.html" }
+            ],
+            en: [
+                { name: "ATAI", url: "./ai4realnet/ai-acceptability-trust-trustworthiness/atai.html" },
+                { name: "Agreement Score (Power Grid)", url: "./ai4realnet/ai-acceptability-trust-trustworthiness/agreement-score-power-grid.html" },
+                { name: "Significance of Human Revisions (Power Grid)", url: "./ai4realnet/social-technical-decision-quality/significance-human-revisions-power-grid.html" },
+                { name: "Perceived Decision Novelty (Power Grid)", url: "./ai4realnet/social-technical-decision-quality/perceived-decision-novelty-power-grid.html" },
+                { name: "Reflection on Operator Deskilling (Power Grid)", url: "./ai4realnet/long-term-consequences/reflection-on-operator-deskilling-power-grid.html" },
+                { name: "Predicted Long-Term Adoption", url: "./ai4realnet/long-term-consequences/predicted-long-term-adoption.html" }
+            ]
+        },
+        // Railway dispatcher experiment: the reflection questions once, after the
+        // Experiment (InteractiveAI's own page, see NOTICE.md), in the language
+        // the operator picks; the page takes it from ?lang=
+        Railway: {
+            de: [
+                { name: "Reflexionsfragen", url: "./railway/reflection.html?lang=de" }
+            ],
+            en: [
+                { name: "Reflection questions", url: "./railway/reflection.html?lang=en" }
+            ],
+            fr: [
+                { name: "Questions de réflexion", url: "./railway/reflection.html?lang=fr" }
+            ]
+        }
+    };
+
+    // A chain is a list of questionnaires, or one list per language
+    // ({ fr: [...], en: [...] }), in which case the operator picks the language
+    // first. A single list is in English.
+    const chain = CHAINS[prefill.condition] || DEFAULT_CHAIN;
+    const languages = Array.isArray(chain) ? ["en"] : Object.keys(chain);
+    let surveys = [];
+
+    // The chainer speaks the language of its questionnaires
+    const TEXT = {
+        en: {
+            title: "Survey Session",
+            intro: "Press Start button below",
+            start: "Start",
+            finish: "Finish",
+            progress: (n, total, name) => `Survey ${n} of ${total}: ${name}`,
+            done: "✅ All surveys completed!",
+            missingIds: "Please enter both Participant ID and Condition ID.",
+            thanks: "Thank you!",
+            chooseLanguage: "Choose the language of the questionnaire"
+        },
+        fr: {
+            title: "Session d'enquête",
+            intro: "Appuyez sur le bouton 'Commencer' ci-dessous",
+            start: "Commencer",
+            finish: "Finaliser",
+            progress: (n, total, name) => `Enquête ${n} sur ${total} : ${name}`,
+            done: "✅ Tous les questionnaires sont remplis !",
+            missingIds: "Veuillez saisir l'identifiant du participant et l'identifiant de la condition.",
+            thanks: "Merci !",
+            chooseLanguage: "Choisissez la langue du questionnaire"
+        },
+        de: {
+            title: "Befragung",
+            intro: "Bitte unten auf 'Starten' drücken",
+            start: "Starten",
+            finish: "Abschließen",
+            progress: (n, total, name) => `Fragebogen ${n} von ${total}: ${name}`,
+            done: "✅ Alle Fragebögen ausgefüllt!",
+            missingIds: "Bitte Teilnehmer-ID und Bedingung eingeben.",
+            thanks: "Vielen Dank!",
+            chooseLanguage: "Wählen Sie die Sprache des Fragebogens"
+        }
+    };
+    const LANGUAGE_NAMES = { fr: "Français", en: "English", de: "Deutsch" };
+    let text = TEXT.en;
+
+    /** Switch the chainer, and the questionnaires it will play, to a language. */
+    function useLanguage(lang) {
+        text = TEXT[lang] || TEXT.en;
+        surveys = Array.isArray(chain) ? chain : chain[lang];
+        // Recorded with the answers, so they can be told apart by language
+        participantData.language = lang;
+        allResults.language = lang;
+        document.documentElement.lang = lang;
+        document.querySelector("#part1 h1").textContent = text.title;
+        document.getElementById("progress").textContent = text.intro;
+        document.getElementById("startBtn").textContent = text.start;
+        document.getElementById("downloadBtn").textContent = text.finish;
+    }
+
+    /**
+     * Several languages: a dropdown above Start, preselected with the browser's
+     * language when the chain has it (else English, else the first), switching
+     * the chainer's texts as the operator changes it. Hidden once started.
+     */
+    function setUpLanguage() {
+        if (languages.length === 1) {
+            useLanguage(languages[0]);
+            return;
+        }
+        const browser = (navigator.language || "").slice(0, 2).toLowerCase();
+        const initial = languages.includes(browser) ? browser
+            : languages.includes("en") ? "en" : languages[0];
+        const select = document.getElementById("languageSelect");
+        for (const lang of languages) {
+            const option = document.createElement("option");
+            option.value = lang;
+            option.lang = lang;
+            option.textContent = LANGUAGE_NAMES[lang] || lang;
+            select.appendChild(option);
+        }
+        select.value = initial;
+        select.addEventListener("change", () => showLanguage(select.value));
+        document.getElementById("languageChoice").classList.remove("hidden");
+        showLanguage(initial);
+    }
+
+    function showLanguage(lang) {
+        useLanguage(lang);
+        document.getElementById("languageLabel").textContent = text.chooseLanguage;
+    }
+
+    // =============================================================
+    // === STATE ====================================================
+    let current = -1;
+
+    let participantData = {
+        id: prefill.id || "anon",
+        condition: prefill.condition || "none"
+    };
+
+    const allResults = {
+        timestamp: new Date().toISOString(),
+        surveys: []
+    };
+
+    const frame = document.getElementById("surveyFrame");
+    const progress = document.getElementById("progress");
+    const startBtn = document.getElementById("startBtn");
+    const downloadBtn = document.getElementById("downloadBtn");
+
+    // =============================================================
+    // === MESSAGE HANDLER =========================================
+    window.addEventListener("message", (event) => {
+        if (!event.data || !event.data.success) return;
+
+        const surveyMeta = surveys[current];
+        console.log(`📩 Received data from: ${surveyMeta.name}`, event.data);
+
+        // Store current survey results
+        allResults.surveys.push({
+            surveyName: surveyMeta.name,
+            timestamp: new Date().toISOString(),
+            payload: event.data
+        });
+
+        // Proceed to next survey
+        if (current + 1 < surveys.length) {
+            current++;
+            loadSurvey();
+        } else {
+            finishSession();
+        }
+    });
+
+    // === Show participant fields if enabled ===
+    if (autofilled) {
+        // Filled in but left hidden, so the values are visible in the DOM when
+        // debugging a session without ever being asked of the operator.
+        document.getElementById("pid").value = participantData.id;
+        document.getElementById("cond").value = participantData.condition;
+    } else if (ParticipantID) {
+        document.getElementById("participantInfo").style.display = "block";
+    }
+
+    // =============================================================
+    // === SURVEY FLOW ==============================================
+    setUpLanguage();
+
+    startBtn.addEventListener("click", () => {
+        startBtn.classList.add("hidden");
+        document.getElementById("languageChoice").classList.add("hidden");
+        current = 0;
+        loadSurvey();
+    });
+
+    function loadSurvey() {
+        const survey = surveys[current];
+        progress.textContent = text.progress(current + 1, surveys.length, survey.name);
+
+        // Build URL and enforce global overrides
+        const url = new URL(survey.url, window.location.href);
+        frame.src = url.href;
+    }
+
+    function finishSession() {
+
+        frame.classList.add("hidden");
+        progress.textContent = text.done;
+        downloadBtn.classList.remove("hidden");
+    }
+
+    downloadBtn.addEventListener("click", () => {
+
+        // === Capture optional participant info ===
+        if (ParticipantID && !autofilled) {
+            participantData.id = document.getElementById("pid")?.value.trim() || "anon";
+            participantData.condition = document.getElementById("cond")?.value.trim() || "none";
+        }
+
+        if (ParticipantID && !autofilled && (participantData.id === "anon" || participantData.condition === "none")) {
+            alert(text.missingIds);
+            return;
+        }
+
+        // `parent`, not `top`: InteractiveAI embeds this chainer in an iframe, so
+        // `top` would be the app shell and the listener here would be bypassed.
+        window.parent.postMessage({ success: true, participantData, allResults }, "*");
+
+        if (fileDownload) downloadResultsJSON({ success: true, participantData, allResults });
+
+        document.getElementById("part1").style.display = "none";
+        const resultsSection = document.getElementById("resultsSection");
+        resultsSection.style.display = "block";
+
+        document.getElementById("resultsSection").outerText = text.thanks;
+
+    });
+
+    // === Optional local JSON file download ===
+    function downloadResultsJSON(results) {
+        const pid = results.participantData?.id || "anon";
+        const cond = results.participantData?.condition || "none";
+        const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const filename = `survey_session_${pid}_${cond}_${timestamp}.json`;
+        const json = JSON.stringify(results, null, 2);
+
+        const blob = new Blob([json], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+</script>
+</body>
+</html>
