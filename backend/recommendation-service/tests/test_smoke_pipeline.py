@@ -12,7 +12,7 @@ def test_pipeline_smoke_context_to_recommendation(
         return_value=[],
     )
 
-    with open("tests/tests_resources/rte_recommendation.json") as json_file:
+    with open("tests/tests_resources/PowerGrid_recommendation.json") as json_file:
         payload = json.load(json_file)
 
     headers = {"Authorization": f"Bearer {POWERGRID_BEARER_TOKEN}"}

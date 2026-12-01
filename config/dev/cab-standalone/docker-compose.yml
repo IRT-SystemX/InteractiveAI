@@ -149,6 +149,8 @@ services:
       # PowerGrid simulator upstream for the /powergrid-simu/ nginx proxy:
       #   local -> http://host.docker.internal:5122/   LAN -> http://192.168.208.61:5100/
       - POWERGRID_SIMU_UPSTREAM=${POWERGRID_SIMU_UPSTREAM}
+      # Railway simulator upstream for the /railway-simu/ nginx proxy (default: host port 5124).
+      - RAILWAY_SIMU_UPSTREAM=${RAILWAY_SIMU_UPSTREAM:-http://host.docker.internal:5124/}
       # Injected into the nginx /cognitive-api/ proxy at container start, so the token
       # is never baked into the public JS bundle. Restart the container to change it.
       - COGNITIVE_TOKEN=${COGNITIVE_TOKEN}
@@ -189,8 +191,25 @@ services:
       - TZ=UTC   # Set timezone to UTC
       - RL_AGENT_API_URL=${RL_AGENT_API_URL}
       - RL_AGENT_API_TOKEN=${RL_AGENT_API_TOKEN}
-      # A3S rollouts can take tens of seconds to answer.
-      - RL_AGENT_API_TIMEOUT=${RL_AGENT_API_TIMEOUT:-120}
+      # Names shown to the operator, who picks the agents at the start of a session
+      - RL_AGENT_NAME=${RL_AGENT_NAME:-Deep Expert}
+      # Recommendations asked from Deep Expert ("num_reco"): 3 when it is the only
+      # agent of the session, 1 next to the others (it adds a reference-topology one)
+      - RL_AGENT_NUM_RECO=${RL_AGENT_NUM_RECO:-3}
+      - RL_AGENT_NUM_RECO_SHARED=${RL_AGENT_NUM_RECO_SHARED:-1}
+      # Optional further agents (RL_AGENT_<n>_..., up to 9), offered next to the
+      # first one; unset URL = no such agent
+      - RL_AGENT_2_API_URL=${RL_AGENT_2_API_URL:-}
+      - RL_AGENT_2_API_TOKEN=${RL_AGENT_2_API_TOKEN:-}
+      - RL_AGENT_2_NAME=${RL_AGENT_2_NAME:-CurriculumAgent}
+      - RL_AGENT_3_API_URL=${RL_AGENT_3_API_URL:-}
+      - RL_AGENT_3_API_TOKEN=${RL_AGENT_3_API_TOKEN:-}
+      - RL_AGENT_3_NAME=${RL_AGENT_3_NAME:-GNN agent}
+      # Seconds per agent (RL_AGENT[_<n>]_TIMEOUT, 30 by default): the GNN agent
+      # takes ~15 s on a stressed grid. nginx /cab_recommendation/ allows 120 s.
+      - RL_AGENT_3_TIMEOUT=${RL_AGENT_3_TIMEOUT:-60}
+      # The first agent's (an A3S needs ~120); empty = 30
+      - RL_AGENT_TIMEOUT=${RL_AGENT_TIMEOUT:-30}
     command: sh -c "./entrypoint.sh"
     ports:
       - 5400:5000

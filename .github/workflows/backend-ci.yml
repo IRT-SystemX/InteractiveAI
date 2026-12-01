@@ -12,52 +12,69 @@ on:
       - main
     paths:
       - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
   workflow_dispatch:
 
 jobs:
-  lint-and-test:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ['3.9', '3.10', '3.11']
-
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.11'
 
-      - name: Cache pip dependencies
-        uses: actions/cache@v3
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install common dependencies
-        run: |
-          cd backend/cab_common
-          pip install -r requirements.txt
-          pip install pytest pytest-cov flake8 black
+      - name: Install flake8
+        run: pip install flake8
 
       - name: Run linting
         run: |
           flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
           flake8 backend --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
 
-      - name: Run tests with coverage
+  # Each service has its own pinned requirements (they conflict, e.g. pytest), so each one is
+  # installed and tested on its own, as its Dockerfile installs it: the service's requirements.txt,
+  # then the cab_common package. Capitalization and Historic Service have no tests.
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.9 is not available for the ubuntu-latest runner (Ubuntu 26.04) any more; the service
+        # images run 3.11.
+        python-version: ['3.10', '3.11']
+        service: [cab_common, context-service, event-service, recommendation-service]
+    defaults:
+      run:
+        working-directory: backend/${{ matrix.service }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/${{ matrix.service }}/requirements.txt
+
+      - name: Install dependencies
         run: |
-          cd backend
-          pytest --cov=. --cov-report=xml --cov-report=html -v
+          pip install -r requirements.txt
+          pip install ../cab_common
+          pip install pytest-cov pytest-mock
+
+      - name: Run tests with coverage
+        run: python -m pytest --cov=. --cov-report=xml -v
 
       - name: Upload coverage reports
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v5
         with:
-          files: ./backend/coverage.xml
-          flags: unittests
-          name: codecov-umbrella
+          files: ./backend/${{ matrix.service }}/coverage.xml
+          flags: unittests,${{ matrix.service }}
+          name: ${{ matrix.service }}-py${{ matrix.python-version }}
           fail_ci_if_error: false
