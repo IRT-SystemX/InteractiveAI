@@ -48,9 +48,9 @@
         }
         .btn:hover { background: #005fa3; }
         #progress { margin-bottom: 15px; font-weight: bold; }
-        #languageChoice { display: flex; justify-content: center; gap: 16px; margin-bottom: 15px; }
+        #languageChoice { display: flex; justify-content: center; align-items: center; gap: 10px; margin-bottom: 15px; }
         #languageChoice.hidden { display: none; }
-        #languageChoice .btn { margin-top: 0; min-width: 140px; }
+        #languageSelect { font-size: 16px; padding: 6px 10px; border-radius: 6px; border: 1px solid #ccc; min-width: 160px; }
     </style>
 </head>
 <body>
@@ -69,7 +69,10 @@
     </div>
 
     <!-- Language choice, shown when the use case's chain exists in several languages -->
-    <div id="languageChoice" class="hidden"></div>
+    <div id="languageChoice" class="hidden">
+        <label for="languageSelect" id="languageLabel">Language</label>
+        <select id="languageSelect"></select>
+    </div>
 
     <iframe id="surveyFrame" src="" allow="clipboard-write"></iframe>
 
@@ -137,10 +140,17 @@
             ]
         },
         // Railway dispatcher experiment: the reflection questions once, after the
-        // Experiment, in German only (InteractiveAI's own page, see NOTICE.md)
+        // Experiment (InteractiveAI's own page, see NOTICE.md), in the language
+        // the operator picks; the page takes it from ?lang=
         Railway: {
             de: [
-                { name: "Reflexionsfragen", url: "./railway/reflection.html" }
+                { name: "Reflexionsfragen", url: "./railway/reflection.html?lang=de" }
+            ],
+            en: [
+                { name: "Reflection questions", url: "./railway/reflection.html?lang=en" }
+            ],
+            fr: [
+                { name: "Questions de réflexion", url: "./railway/reflection.html?lang=fr" }
             ]
         }
     };
@@ -205,30 +215,36 @@
         document.getElementById("downloadBtn").textContent = text.finish;
     }
 
-    /** Several languages: ask first (in all of them), then show Start. */
+    /**
+     * Several languages: a dropdown above Start, preselected with the browser's
+     * language when the chain has it (else English, else the first), switching
+     * the chainer's texts as the operator changes it. Hidden once started.
+     */
     function setUpLanguage() {
         if (languages.length === 1) {
             useLanguage(languages[0]);
             return;
         }
-        document.querySelector("#part1 h1").textContent = languages.map((l) => TEXT[l].title).join(" / ");
-        document.getElementById("progress").textContent = languages.map((l) => TEXT[l].chooseLanguage).join(" / ");
-        startBtn.classList.add("hidden");
-        const choice = document.getElementById("languageChoice");
-        choice.classList.remove("hidden");
+        const browser = (navigator.language || "").slice(0, 2).toLowerCase();
+        const initial = languages.includes(browser) ? browser
+            : languages.includes("en") ? "en" : languages[0];
+        const select = document.getElementById("languageSelect");
         for (const lang of languages) {
-            const button = document.createElement("button");
-            button.className = "btn";
-            button.type = "button";
-            button.lang = lang;
-            button.textContent = LANGUAGE_NAMES[lang] || lang;
-            button.addEventListener("click", () => {
-                choice.classList.add("hidden");
-                useLanguage(lang);
-                startBtn.classList.remove("hidden");
-            });
-            choice.appendChild(button);
+            const option = document.createElement("option");
+            option.value = lang;
+            option.lang = lang;
+            option.textContent = LANGUAGE_NAMES[lang] || lang;
+            select.appendChild(option);
         }
+        select.value = initial;
+        select.addEventListener("change", () => showLanguage(select.value));
+        document.getElementById("languageChoice").classList.remove("hidden");
+        showLanguage(initial);
+    }
+
+    function showLanguage(lang) {
+        useLanguage(lang);
+        document.getElementById("languageLabel").textContent = text.chooseLanguage;
     }
 
     // =============================================================
@@ -290,6 +306,7 @@
 
     startBtn.addEventListener("click", () => {
         startBtn.classList.add("hidden");
+        document.getElementById("languageChoice").classList.add("hidden");
         current = 0;
         loadSurvey();
     });
