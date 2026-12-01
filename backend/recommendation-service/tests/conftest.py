@@ -5,8 +5,12 @@ from app import create_app
 
 
 @pytest.fixture(scope="function")
-def app():
-    app = create_app("test")
+def app(tmp_path):
+    # A database file, not sqlite's ":memory:": that is a single connection shared by all threads,
+    # and the threads of a recommendation job (api/jobs.py) writing on it at the same time fail
+    # with "cannot start a transaction within a transaction". With a file, each thread has its
+    # own connection, and sqlite's locking puts their writes one after the other.
+    app = create_app("test", SQLALCHEMY_DATABASE_URI=f"sqlite:///{tmp_path / 'test.db'}")
     with app.app_context():
         # Create the database tables
         db.create_all()
