@@ -1,4 +1,5 @@
 import json
+import os
 import urllib.parse
 from flask import Flask, jsonify, request
 from flask import render_template, redirect
@@ -7,7 +8,7 @@ from flask import Response, stream_with_context, flash
 from flask_socketio import SocketIO
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.models.Communicate import Communicate
-from app.models.Simulator import Simulator
+from app.models.Simulator import Simulator, preload_failure_forecast
 from app.models.recommendation_store import store as recommendation_store
 from config.config import logging, set_pause
 
@@ -34,6 +35,19 @@ def add_cors_headers(response):
 
 com = Communicate()
 simu = Simulator(socketio)
+
+# Load the failure forecast models while nobody waits for them. With the debug
+# reloader, this module also runs in the file-watcher process, which never
+# serves requests: WERKZEUG_RUN_MAIN is only set in the serving process. The
+# first request also triggers it, in case the app is served another way; only
+# the first call starts a load.
+if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+    preload_failure_forecast()
+
+
+@app.before_request
+def _preload_on_first_request():
+    preload_failure_forecast()
 
 
 @app.route("/")

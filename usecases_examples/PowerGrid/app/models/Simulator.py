@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 import grid2op
@@ -13,7 +14,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use('agg')
 from app.models.Listener import Listener
-from app.models.failure_forecast import FailureForecastService
+from app.models.failure_forecast import FailureForecastService, load_artifacts
 from config.config import logging, set_pause, get_pause_status
 from app.models.utils import (create_observation_image, get_alert_lines, search_chronic_num_from_name,
                    get_curent_lines_in_bad_kpi, get_curent_lines_lost,
@@ -22,6 +23,47 @@ from app.models.utils import (create_observation_image, get_alert_lines, search_
                    summarize_action, verify_action_applied, format_verdict_description)
 
 BkClass = LightSimBackend
+
+
+def failure_forecast_artifact_dir(config):
+    """Directory of the failure forecast artifacts, from the environment or CONFIG.toml."""
+    return Path(os.environ.get(
+        'FAILURE_FORECAST_ARTIFACT_DIR',
+        config.get('failure_forecast_artifact_dir', 'Ressources/failure_forecast')
+    ))
+
+
+_preload_lock = threading.Lock()
+_preload_started = False
+
+
+def preload_failure_forecast(config_path="config/CONFIG.toml"):
+    """Load the failure forecast artifacts in the background.
+
+    Unpickling the forecasters takes about 25 s. Doing it when the app starts,
+    instead of on the first Connect, keeps /load_simulation short enough for
+    the browser to follow its redirect to the dashboard. A Connect during the
+    preload waits for it (load_artifacts holds a lock) instead of loading the
+    artifacts a second time. Only the first call starts a load.
+    """
+    global _preload_started
+    with _preload_lock:
+        if _preload_started:
+            return
+        _preload_started = True
+
+    def _load():
+        try:
+            artifact_dir = failure_forecast_artifact_dir(toml.load(config_path))
+            started = time.time()
+            load_artifacts(artifact_dir)
+            logging.info("Failure forecast artifacts preloaded from %s in %.1f s",
+                         artifact_dir, time.time() - started)
+        except Exception as exc:
+            logging.error("Failure forecast preload failed: %s", exc)
+
+    threading.Thread(target=_load, name="failure-forecast-preload",
+                     daemon=True).start()
 
 
 class Simulator:
@@ -117,13 +159,7 @@ class Simulator:
                     self.env.chronics_handler.get_name())
         session['message'].append(f"Loaded scenario: {self.env.chronics_handler.get_name()}")
 
-        artifact_dir = Path(os.environ.get(
-            'FAILURE_FORECAST_ARTIFACT_DIR',
-            self.config.get(
-                'failure_forecast_artifact_dir',
-                'Ressources/failure_forecast'
-            )
-        ))
+        artifact_dir = failure_forecast_artifact_dir(self.config)
         try:
             self.failure_forecast = FailureForecastService(artifact_dir)
             self.failure_forecast.record_observation(self.obs)
