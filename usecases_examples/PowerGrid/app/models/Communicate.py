@@ -98,9 +98,15 @@ class Communicate:
             if 'Connexion' not in config:
                 config['Connexion'] = {}
             
-            # Find next available server number
-            server_count = sum(1 for key in config['Connexion'] if key.startswith('cab_server_url_'))
-            new_key = f'cab_server_url_{server_count + 1}'
+            # Use the number after the highest one in use: counting the keys
+            # would reuse (and overwrite) a number once a server was deleted.
+            numbers = [
+                int(key.rsplit('_', 1)[1])
+                for key in config['Connexion']
+                if key.startswith('cab_server_url_')
+                and key.rsplit('_', 1)[1].isdigit()
+            ]
+            new_key = f'cab_server_url_{max(numbers, default=0) + 1}'
             
             config['Connexion'][new_key] = url
             
