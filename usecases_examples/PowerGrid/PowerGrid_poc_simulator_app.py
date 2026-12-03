@@ -1,4 +1,5 @@
 import json
+import os
 import urllib.parse
 from flask import Flask, jsonify, request
 from flask import render_template, redirect
@@ -7,7 +8,9 @@ from flask import Response, stream_with_context, flash
 from flask_socketio import SocketIO
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.models.Communicate import Communicate
-from app.models.Simulator import Simulator
+from app.models.Simulator import (Simulator, preload_failure_forecast,
+                                  failure_forecast_preload_status)
+from app.models.simulation_runner import SimulationRunner
 from app.models.recommendation_store import store as recommendation_store
 from config.config import logging, set_pause
 
@@ -34,6 +37,26 @@ def add_cors_headers(response):
 
 com = Communicate()
 simu = Simulator(socketio)
+runner = SimulationRunner(simu, com)
+
+# Load the failure forecast models while nobody waits for them. With the debug
+# reloader, this module also runs in the file-watcher process, which never
+# serves requests: WERKZEUG_RUN_MAIN is only set in the serving process. The
+# first request also triggers it, in case the app is served another way; only
+# the first call starts a load.
+if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+    preload_failure_forecast()
+
+
+@app.before_request
+def _preload_on_first_request():
+    preload_failure_forecast()
+
+
+@app.route('/preload_status')
+def preload_status():
+    """Tell the login page whether the failure forecast models are loaded."""
+    return jsonify(failure_forecast_preload_status())
 
 
 @app.route("/")
@@ -57,6 +80,7 @@ def dashboard():
                            config=simu.config,
                            scenarios=simu.list_scenarios(),
                            com=com,
+                           simulation_running=runner.is_running(),
                            messages=messages)
 
 
@@ -65,10 +89,15 @@ def load_simulation():
     """Load the simulation."""
     if 'username' in session:
         simu.load_and_edit_config()
-        simu.initialize_simulation(com, session)
+        # Load in the background and show the dashboard at once: a load can
+        # take tens of seconds, longer than some proxies keep a request open.
+        # Start waits for the load (see Simulator.run_simulator).
+        simu.start_loading(com, before_load=runner.stop)
         if 'message' not in session or isinstance(session['message'], str):
             session['message'] = []
-        session['message'].append("Simulation loaded.")
+        session['message'].append(
+            "Loading the simulation. If you click Start before it is ready, "
+            "it will start as soon as loading is done.")
         return redirect(url_for('dashboard'))
     return redirect(url_for('login'))
 
@@ -142,10 +171,10 @@ def edit_config():
         'assistant_seed': int(request.form['assistant_seed']),
     }
     simu.load_and_edit_config(new_params)
-    simu.initialize_simulation(com, session)
+    simu.start_loading(com, before_load=runner.stop)
     if 'message' not in session or isinstance(session['message'], str):
         session['message'] = []
-    session['message'].append("Simulation loaded.")
+    session['message'].append("Loading the simulation with the new configuration.")
     return redirect(url_for('dashboard'))
 
 
@@ -160,32 +189,50 @@ def edit_simulation_settings():
         'step_start_security_analysis': int(request.form['step_start_security_analysis']),
         'stepDuration_s': float(request.form['stepDuration_s']),
         'scenario_first_step': int(request.form['scenario_first_step']),
+        'scenario_last_step': int(request.form.get('scenario_last_step') or 0),
     }
     new_tempo = int(request.form['tempo'])
     simu.load_and_edit_config(new_params)
     com.edit_parameters('Outputs.Context.tempo', new_tempo)
-    simu.initialize_simulation(com, session)
+    simu.start_loading(com, before_load=runner.stop)
     if 'message' not in session or isinstance(session['message'], str):
         session['message'] = []
-    session['message'].append("Simulation loaded.")
+    session['message'].append("Loading the simulation with the new settings.")
     return redirect(url_for('dashboard'))
 
 
-socketio.start_background_task(simu.run_simulator, com)
 
 
 @app.route('/start_simulation', methods=['GET'])
 def start_simulation():
-    """Start the simulation."""
-    if 'username' in session:
-        if not hasattr(g, 'thread_started') or not g.thread_started:
-            response = Response(stream_with_context(simu.run_simulator(com)),
-                                mimetype='text/event-stream')
-            response.headers['Cache-Control'] = 'no-cache'
-            response.headers['Connection'] = 'keep-alive'
-            response.headers['X-Accel-Buffering'] = 'no'
-            return response
-    return redirect(url_for('dashboard'))
+    """Stream the simulation's messages, starting the simulation if none is running.
+
+    The simulation runs in its own thread (see SimulationRunner): closing this
+    connection does not stop it. The browser's EventSource reconnects on its
+    own and sends the id of the last message it received (Last-Event-ID); the
+    stream then resumes after it. A reconnection never starts a new run.
+    """
+    if 'username' not in session:
+        return redirect(url_for('dashboard'))
+    last_id = request.headers.get('Last-Event-ID')
+    try:
+        last_id = int(last_id) if last_id else None
+    except ValueError:
+        last_id = None
+    if last_id is None:
+        if runner.start():
+            logging.info("Simulation started.")
+        else:
+            logging.info("Dashboard attached to the running simulation.")
+    elif not runner.is_running() and not runner.has_messages_after(last_id):
+        # The run is over and this connection has read everything: HTTP 204
+        # tells the EventSource to stop reconnecting.
+        return Response(status=204)
+    response = Response(runner.stream(last_id), mimetype='text/event-stream')
+    response.headers['Cache-Control'] = 'no-cache'
+    response.headers['Connection'] = 'keep-alive'
+    response.headers['X-Accel-Buffering'] = 'no'
+    return response
 
 
 @app.route('/pause_simulation', methods=['POST'])
@@ -217,8 +264,8 @@ def logout():
 @app.route('/reset_simulation', methods=['POST'])
 def reset_simulation():
     """Reset the simulation."""
-    simu.initialize_simulation(com, session)
-    return jsonify({"message": "Simulation reset successfully"})
+    simu.start_loading(com, before_load=runner.stop)
+    return jsonify({"message": "Simulation stopped, reloading it"})
 
 
 @app.route('/get-last-payloads')
