@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 import grid2op
@@ -9,9 +10,11 @@ from lightsim2grid import LightSimBackend
 import numpy as np
 import toml
 import json
+from pathlib import Path
 import matplotlib
 matplotlib.use('agg')
 from app.models.Listener import Listener
+from app.models.failure_forecast import FailureForecastService, load_artifacts
 from config.config import logging, set_pause, get_pause_status
 from app.models.utils import (create_observation_image, get_alert_lines, search_chronic_num_from_name,
                    get_curent_lines_in_bad_kpi, get_curent_lines_lost,
@@ -20,6 +23,59 @@ from app.models.utils import (create_observation_image, get_alert_lines, search_
                    summarize_action, verify_action_applied, format_verdict_description)
 
 BkClass = LightSimBackend
+
+
+def failure_forecast_artifact_dir(config):
+    """Directory of the failure forecast artifacts, from the environment or CONFIG.toml."""
+    return Path(os.environ.get(
+        'FAILURE_FORECAST_ARTIFACT_DIR',
+        config.get('failure_forecast_artifact_dir', 'Ressources/failure_forecast')
+    ))
+
+
+_preload_lock = threading.Lock()
+_preload_started = False
+_preload_status = {"status": "idle", "error": None}
+
+
+def failure_forecast_preload_status():
+    """Preload state for the login page: idle, loading, ready or failed."""
+    with _preload_lock:
+        return dict(_preload_status)
+
+
+def preload_failure_forecast(config_path="config/CONFIG.toml"):
+    """Load the failure forecast artifacts in the background.
+
+    Unpickling the forecasters takes about 25 s. Doing it when the app starts,
+    instead of on the first Connect, keeps /load_simulation short enough for
+    the browser to follow its redirect to the dashboard. A Connect during the
+    preload waits for it (load_artifacts holds a lock) instead of loading the
+    artifacts a second time. Only the first call starts a load.
+    """
+    global _preload_started
+    with _preload_lock:
+        if _preload_started:
+            return
+        _preload_started = True
+        _preload_status.update(status="loading", error=None)
+
+    def _load():
+        try:
+            artifact_dir = failure_forecast_artifact_dir(toml.load(config_path))
+            started = time.time()
+            load_artifacts(artifact_dir)
+            with _preload_lock:
+                _preload_status.update(status="ready", error=None)
+            logging.info("Failure forecast artifacts preloaded from %s in %.1f s",
+                         artifact_dir, time.time() - started)
+        except Exception as exc:
+            logging.error("Failure forecast preload failed: %s", exc)
+            with _preload_lock:
+                _preload_status.update(status="failed", error=str(exc))
+
+    threading.Thread(target=_load, name="failure-forecast-preload",
+                     daemon=True).start()
 
 
 class Simulator:
@@ -40,6 +96,7 @@ class Simulator:
         self.local_assistant = None
         self.com = None
         self.agent_reco = None
+        self.failure_forecast = None
         self.socketio = socketio
 
     def list_scenarios(self):
@@ -113,6 +170,17 @@ class Simulator:
         logging.info("Loaded scenario: %s \n",
                     self.env.chronics_handler.get_name())
         session['message'].append(f"Loaded scenario: {self.env.chronics_handler.get_name()}")
+
+        artifact_dir = failure_forecast_artifact_dir(self.config)
+        try:
+            self.failure_forecast = FailureForecastService(artifact_dir)
+            self.failure_forecast.record_observation(self.obs)
+            logging.info(
+                "Failure forecast artifacts loaded from %s", artifact_dir
+            )
+        except Exception as exc:
+            self.failure_forecast = None
+            logging.error("Failure forecast is unavailable: %s", exc)
 
         assistant_path = self.config['assistant_path']
         assistant_seed = int(self.config['assistant_seed'])
@@ -194,6 +262,8 @@ class Simulator:
 
             # Beginning of step: observation update
             self.obs, _, done, info = self.env.step(act)
+            if self.failure_forecast is not None:
+                self.failure_forecast.record_observation(self.obs)
 
             # Confirm whether a recommendation received from InteractiveAI was
             # actually applied to the simulation on this step.
@@ -347,15 +417,55 @@ class Simulator:
                         if not img_b64_current:
                             img_b64_current = create_observation_image(self.env,
                                                                        self.obs)
-                        com.send_event_online(context_date,
-                                              self.config['scenario_first_step'],
-                                              self.listen.trigger_kpis(
-                                                  self.obs, act),
-                                              self.obs, self.listen.current_issues,
-                                              img_b64_current,
-                                              line_name=get_curent_lines_in_bad_kpi(
-                                                  self.obs),
-                                              case_overload=True)
+                        overloaded_line = get_curent_lines_in_bad_kpi(self.obs)
+                        forecast_line = overloaded_line.rsplit(":", 1)[-1]
+                        overload_response = com.send_event_online(
+                            context_date,
+                            self.config['scenario_first_step'],
+                            self.listen.trigger_kpis(self.obs, act),
+                            self.obs,
+                            self.listen.current_issues,
+                            img_b64_current,
+                            line_name=overloaded_line,
+                            case_overload=True
+                        )
+                        parent_event_id = None
+                        if isinstance(overload_response, dict):
+                            parent_event_id = (
+                                overload_response.get("id_event")
+                                or overload_response.get("id")
+                            )
+                        if parent_event_id and self.failure_forecast is not None:
+                            try:
+                                forecasts = self.failure_forecast.predict_many(
+                                    self.env,
+                                    self.obs
+                                )
+                                com.send_failure_forecast_event(
+                                    context_date,
+                                    self.config['scenario_first_step'],
+                                    forecasts,
+                                    parent_event_id,
+                                    self.obs,
+                                    forecast_line,
+                                    img_b64_current
+                                )
+                                logging.info(
+                                    "Failure forecasts triggered by line %s: %s",
+                                    overloaded_line,
+                                    forecasts
+                                )
+                            except Exception as exc:
+                                logging.error(
+                                    "Failure forecast failed for line %s: %s",
+                                    overloaded_line,
+                                    exc
+                                )
+                        elif self.failure_forecast is not None:
+                            logging.error(
+                                "Failure forecast event was not sent because "
+                                "the overload event ID was unavailable"
+                            )
                         
                     if (self.obs.current_step < self.config['scenario_first_step']) or (com.cab_api_on is False):
                         # Use cached XD_Silly (local)

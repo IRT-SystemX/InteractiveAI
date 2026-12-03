@@ -156,6 +156,8 @@
         }
         button[type="submit"]:hover { background: var(--primary-hover); }
         button[type="submit"]:active { transform: translateY(1px); }
+        button[type="submit"]:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+        #preload_notice { margin-bottom: 12px; }
 
         .server-selection-container {
             display: flex;
@@ -299,6 +301,7 @@
     <div class="login-container">
         <h2>Connect</h2>
         <p class="login-subtitle">Sign in to your InteractiveAI instance to start a simulation.</p>
+        <div id="preload_notice" class="alert alert-warning hidden" role="status" aria-live="polite"></div>
         <form action="/login" method="post" id="login_form">
             <div class="server-selection-container">
                 <div class="server-list-container">
@@ -332,7 +335,7 @@
             <label for="password">Password</label>
             <input type="password" id="password" name="password" placeholder="Enter your password" required>
 
-            <button type="submit">Connect</button>
+            <button type="submit" id="connect_btn">Connect</button>
         </form>
     </div>
     <!-- Fin du formulaire de connexion -->
@@ -444,6 +447,40 @@
             }
         }
     }
+
+    // Keep Connect disabled while the failure forecast models are loading
+    // (about 30 s after a restart), so loading the simulation stays short.
+    // Never block Connect if the status cannot be read.
+    (function () {
+        var notice = document.getElementById('preload_notice');
+        var connect = document.getElementById('connect_btn');
+        function show(text) {
+            notice.textContent = text;
+            notice.classList.remove('hidden');
+        }
+        function poll() {
+            fetch('/preload_status', { cache: 'no-store' })
+                .then(function (response) { return response.json(); })
+                .then(function (state) {
+                    if (state.status === 'idle' || state.status === 'loading') {
+                        connect.disabled = true;
+                        show('Please wait while the failure forecast models load. ' +
+                             'Connect will be available in a few seconds.');
+                        setTimeout(poll, 1000);
+                    } else if (state.status === 'failed') {
+                        connect.disabled = false;
+                        show('The failure forecast models could not be loaded (' +
+                             state.error + '). You can connect, but no failure ' +
+                             'forecast will be sent.');
+                    } else {
+                        connect.disabled = false;
+                        notice.classList.add('hidden');
+                    }
+                })
+                .catch(function () { connect.disabled = false; });
+        }
+        poll();
+    })();
     </script>
 
 </body>
