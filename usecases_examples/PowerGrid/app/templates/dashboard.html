@@ -454,6 +454,8 @@
                 <form action="{{ url_for('edit_simulation_settings') }}" method="post">
                     <label for="scenario_first_step">Scenario first step [step]</label>
                     <input type="number" id="scenario_first_step" name="scenario_first_step" value="{{ config['scenario_first_step'] }}" required>
+                    <label for="scenario_last_step">Scenario last step [step] (0 = until the end)</label>
+                    <input type="number" min="0" id="scenario_last_step" name="scenario_last_step" value="{{ config.get('scenario_last_step', 0) }}">
                     <label for="stepDuration_s">Time step duration [second]</label>
                     <input type="number" step="any" min="0" id="stepDuration_s" name="stepDuration_s" value="{{ config['stepDuration_s'] }}" required>
                     <label for="tempo">Context sending frequency to InteractiveAI [step]</label>
