@@ -136,47 +136,26 @@ def _no_op(env: Any, obs: Any) -> Any:
         return obs._obs_env._helper_action_env({})
 
 
-def _forecast_observation(
-    env: Any,
+def _simulate_forecast(
     obs: Any,
-    load_p: np.ndarray,
-    load_q: np.ndarray,
-    gen_p: np.ndarray,
-) -> Tuple[Any, Optional[Any]]:
-    simulator_factory = getattr(obs, "get_simulator", None)
-    if callable(simulator_factory):
-        simulator = simulator_factory().predict(
-            _no_op(env, obs),
-            new_gen_p=gen_p,
-            new_gen_v=obs.gen_v,
-            new_load_p=load_p,
-            new_load_q=load_q,
-        )
-        if not simulator.converged:
-            raise RuntimeError(f"Forecast power flow did not converge: {simulator.error}")
-        return simulator.current_obs, simulator
+    injection: Dict[str, np.ndarray],
+    line_id: Optional[int] = None,
+) -> Tuple[Any, bool]:
+    """Simulate the forecast injections on the current grid, optionally without one line.
 
-    now = obs.get_time_stamp()
-    future = now + dt.timedelta(minutes=HORIZON_STEPS * STEP_MINUTES)
-    obs_copy = obs.copy()
-    obs_copy._forecasted_inj = [
-        (now, {"injection": {
-            "load_p": obs.load_p,
-            "load_q": obs.load_q,
-            "prod_p": obs.gen_p,
-            "prod_v": obs.gen_v,
-        }}),
-        (future, {"injection": {
-            "load_p": load_p,
-            "load_q": load_q,
-            "prod_p": gen_p,
-            "prod_v": obs.gen_v,
-        }}),
-    ]
-    forecast_obs, _, done, info = obs_copy.simulate(_no_op(env, obs))
-    if done and info.get("exception"):
-        raise RuntimeError(f"Forecast power flow failed: {info['exception']}")
-    return forecast_obs, None
+    The injections are set in the action and simulated at the current step
+    (time_step=0), from the real observation, so the current topology is kept.
+    Returns the simulated observation and whether the grid failed (game over,
+    e.g. a diverging power flow). obs.get_simulator() is not used: in this
+    environment it never converges once a substation has been split to bus 2,
+    which the scenarios do from their first steps.
+    """
+    action_dict: Dict[str, Any] = {"injection": injection}
+    if line_id is not None:
+        action_dict["set_line_status"] = [(line_id, -1)]
+    action = obs._obs_env._helper_action_env(action_dict)
+    simulated_obs, _, done, _ = obs.simulate(action, time_step=0)
+    return simulated_obs, bool(done)
 
 
 def _line_id(env: Any, line_name: str) -> int:
@@ -188,22 +167,6 @@ def _line_id(env: Any, line_name: str) -> int:
         return int(line_name)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Unknown Grid2Op line: {line_name!r}") from exc
-
-
-def _contingency_observation(
-    env: Any,
-    forecast_obs: Any,
-    simulator: Any,
-    line_name: str,
-) -> Any:
-    """Disconnect one line from the forecast state and return that scenario."""
-    action = env.action_space({
-        "set_line_status": [(_line_id(env, line_name), -1)]
-    })
-    if simulator is not None:
-        return simulator.predict(action).current_obs
-    contingency_obs, _, _, _ = forecast_obs.simulate(action)
-    return contingency_obs
 
 
 @dataclass(frozen=True)
@@ -395,13 +358,18 @@ class FailureForecastService:
         sigma = np.sqrt(
             np.expm1(np.clip(variance_prediction, 0.0, None)) + 1e-12
         )
-        forecast_obs, simulator = _forecast_observation(
-            env, obs, load_p, load_q, gen_p
-        )
+        injection = {
+            "load_p": load_p,
+            "load_q": load_q,
+            "prod_p": gen_p,
+            "prod_v": np.asarray(obs.gen_v, dtype=float),
+        }
+        _, forecast_failed = _simulate_forecast(obs, injection)
         return {
             "current": _grid_stats(obs),
-            "forecast_obs": forecast_obs,
-            "simulator": simulator,
+            "obs": obs,
+            "injection": injection,
+            "forecast_failed": forecast_failed,
             "sigma": sigma,
             "n_load": n_load,
         }
@@ -416,12 +384,26 @@ class FailureForecastService:
         if normalized_line not in self.line_map:
             raise ValueError(f"Unknown line for failure classifier: {line_name!r}")
 
-        contingency_obs = _contingency_observation(
-            env,
-            context["forecast_obs"],
-            context["simulator"],
-            line_name,
+        # Same labelling as the training data (RL_agent_failure_forecast): a
+        # grid that fails before or at the line disconnection is a failure,
+        # without asking the classifier, which was trained on the other cases.
+        if context["forecast_failed"]:
+            return self._certain_failure(
+                normalized_line,
+                "forecast_failed_before_contingency",
+                "The forecast grid state one hour ahead has no power flow "
+                "solution, even before this line is lost.",
+            )
+        contingency_obs, contingency_failed = _simulate_forecast(
+            context["obs"], context["injection"], _line_id(env, line_name)
         )
+        if contingency_failed:
+            return self._certain_failure(
+                normalized_line,
+                "line_disconnection_blackout",
+                f"Losing line {normalized_line} in the forecast grid state one "
+                "hour ahead leads to a blackout.",
+            )
         current = context["current"]
         scenario = _grid_stats(contingency_obs)
         sigma = context["sigma"]
@@ -446,6 +428,7 @@ class FailureForecastService:
         probability = self._failure_probability(classifier_input)
         failure_prediction = int(probability >= self.threshold)
         return {
+            "failure_reason": "classifier",
             "failure_prediction": failure_prediction,
             "failure_probability": round(probability, 3),
             "failure_probability_pct": round(probability * 100.0, 1),
@@ -455,6 +438,22 @@ class FailureForecastService:
             **self._explain_prediction(
                 normalized_line, row, failure_prediction
             ),
+        }
+
+    @staticmethod
+    def _certain_failure(line: str, reason: str, explanation: str) -> Dict[str, Any]:
+        """Result for a contingency whose simulation already fails."""
+        return {
+            "failure_reason": reason,
+            "failure_prediction": 1,
+            "failure_probability": 1.0,
+            "failure_probability_pct": 100.0,
+            "forecast_horizon_steps": int(HORIZON_STEPS),
+            "forecast_horizon_minutes": int(HORIZON_STEPS * STEP_MINUTES),
+            "line": line,
+            "explanation": explanation,
+            "rule_prediction": None,
+            "rule_agrees_with_forecast": None,
         }
 
     def predict(self, env: Any, obs: Any, line_name: str) -> Dict[str, Any]:
