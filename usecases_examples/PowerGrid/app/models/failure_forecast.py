@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import threading
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -205,41 +206,80 @@ def _contingency_observation(
     return contingency_obs
 
 
-class FailureForecastService:
-    """Load trained artifacts, retain simulator history, and score overloads."""
+@dataclass(frozen=True)
+class FailureForecastArtifacts:
+    """Trained models and metadata of one artifact directory, shared read-only."""
 
-    REQUIRED_FILES = (
-        "mean_forecaster.pkl",
-        "aleatoric_forecaster.pkl",
-        "failure_classifier.pkl",
-        "failure_classifier_metadata.json",
-    )
+    artifact_dir: Path
+    mean_model: Any
+    aleatoric_model: Any
+    classifier: Any
+    metadata: Dict[str, Any]
+    rule_explainer: RuleExplainer
 
-    def __init__(self, artifact_dir: str | Path):
+
+REQUIRED_FILES = (
+    "mean_forecaster.pkl",
+    "aleatoric_forecaster.pkl",
+    "failure_classifier.pkl",
+    "failure_classifier_metadata.json",
+)
+
+_ARTIFACTS_CACHE: Dict[Path, FailureForecastArtifacts] = {}
+_ARTIFACTS_LOCK = threading.Lock()
+
+
+def load_artifacts(artifact_dir: str | Path) -> FailureForecastArtifacts:
+    """Load the artifacts of a directory once per process and reuse them.
+
+    The two forecasters are several hundred MB and take about 20 s to unpickle,
+    so loading them on every simulation (re)load would block the dashboard.
+    """
+    key = Path(artifact_dir).resolve()
+    with _ARTIFACTS_LOCK:
+        cached = _ARTIFACTS_CACHE.get(key)
+        if cached is not None:
+            return cached
+
         import joblib
 
-        self.artifact_dir = Path(artifact_dir)
         missing = [
-            name for name in self.REQUIRED_FILES
-            if not (self.artifact_dir / name).is_file()
+            name for name in REQUIRED_FILES
+            if not (key / name).is_file()
         ]
         if missing:
             raise FileNotFoundError(
                 "Missing failure forecast artifacts in "
-                f"{self.artifact_dir}: {', '.join(missing)}"
+                f"{artifact_dir}: {', '.join(missing)}"
             )
-        self.mean_model = joblib.load(self.artifact_dir / "mean_forecaster.pkl")
-        self.aleatoric_model = joblib.load(
-            self.artifact_dir / "aleatoric_forecaster.pkl"
+        artifacts = FailureForecastArtifacts(
+            artifact_dir=key,
+            mean_model=joblib.load(key / "mean_forecaster.pkl"),
+            aleatoric_model=joblib.load(key / "aleatoric_forecaster.pkl"),
+            classifier=joblib.load(key / "failure_classifier.pkl"),
+            metadata=json.loads(
+                (key / "failure_classifier_metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            ),
+            rule_explainer=RuleExplainer(key / "explainability" / "rules"),
         )
-        self.classifier = joblib.load(
-            self.artifact_dir / "failure_classifier.pkl"
-        )
-        self.metadata = json.loads(
-            (self.artifact_dir / "failure_classifier_metadata.json").read_text(
-                encoding="utf-8"
-            )
-        )
+        _ARTIFACTS_CACHE[key] = artifacts
+        return artifacts
+
+
+class FailureForecastService:
+    """Score overloads with shared trained artifacts and this run's history."""
+
+    REQUIRED_FILES = REQUIRED_FILES
+
+    def __init__(self, artifact_dir: str | Path):
+        artifacts = load_artifacts(artifact_dir)
+        self.artifact_dir = Path(artifact_dir)
+        self.mean_model = artifacts.mean_model
+        self.aleatoric_model = artifacts.aleatoric_model
+        self.classifier = artifacts.classifier
+        self.metadata = artifacts.metadata
         self.features = list(self.metadata.get("features", CLASSIFIER_FEATURES))
         self.line_map = {
             str(name).replace("line_", ""): int(encoded)
@@ -247,9 +287,7 @@ class FailureForecastService:
         }
         self.threshold = float(self.metadata.get("decision_threshold", 0.5))
         self._validate_bundle()
-        self.rule_explainer = RuleExplainer(
-            self.artifact_dir / "explainability" / "rules"
-        )
+        self.rule_explainer = artifacts.rule_explainer
         self.history: Deque[ObservationHistoryEntry] = deque(
             maxlen=HISTORY_STEPS + 1
         )
