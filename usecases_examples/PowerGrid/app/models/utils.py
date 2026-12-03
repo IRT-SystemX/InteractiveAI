@@ -3,6 +3,7 @@ import io
 import os
 import base64
 import importlib
+import threading
 from grid2op.PlotGrid import PlotMatplot
 from grid2op.Agent import BaseAgent
 from config.config import logging
@@ -11,6 +12,24 @@ import mpld3
 import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.use('agg')
+
+
+# Building a PlotMatplot computes the grid layout, about 0.8 s, and it was
+# rebuilt for every picture (several per step). It keeps no state between
+# plot_obs calls: pictures from a reused helper are identical to those from a
+# new one, so keep one per observation space (the real grid, and the
+# observation environment used for forecast pictures).
+_PLOT_HELPERS = {}
+_PLOT_HELPERS_LOCK = threading.Lock()
+
+
+def _plot_helper(observation_space):
+    with _PLOT_HELPERS_LOCK:
+        entry = _PLOT_HELPERS.get(id(observation_space))
+        if entry is None or entry[0] is not observation_space:
+            entry = (observation_space, PlotMatplot(observation_space))
+            _PLOT_HELPERS[id(observation_space)] = entry
+        return entry[1]
 
 
 def create_observation_image(env, obs):
@@ -25,7 +44,7 @@ def create_observation_image(env, obs):
         str: Base64 encoded image, or None in case of error.
     """
     try:
-        plot_helper = PlotMatplot(env.observation_space)
+        plot_helper = _plot_helper(env.observation_space)
         fig = plot_helper.plot_obs(
             obs, line_info="rho", load_info=None, gen_info=None)
         img = io.BytesIO()
@@ -414,7 +433,7 @@ def generate_graph_html(env, obs):
         str: An HTML string containing the graph representation of the observation.
     """
     try:
-        plot_helper = PlotMatplot(env.observation_space)
+        plot_helper = _plot_helper(env.observation_space)
         fig = plot_helper.plot_obs(obs,
                                    line_info="rho",
                                    load_info=None,

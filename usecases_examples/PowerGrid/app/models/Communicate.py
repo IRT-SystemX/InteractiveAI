@@ -8,6 +8,7 @@ import numpy as np
 from config.config import logging, set_pause, get_pause_status
 from app.models.recommendation_store import store as recommendation_store
 from app.models.env_serialization import build_environment_state
+from app.models.failure_forecast import build_failure_forecast_event
 
 class Communicate:
     """
@@ -22,6 +23,10 @@ class Communicate:
         self.cab_api_on = False
         self.push_step = 1
         self.acces_token = None
+        self.refresh_token = None
+        self.token_expires_at = 0.0
+        self.refresh_expires_at = 0.0
+        self._credentials = None
         self.cab_url = None
         self.list_of_issues = {}
         self.act_dict = {}
@@ -94,9 +99,15 @@ class Communicate:
             if 'Connexion' not in config:
                 config['Connexion'] = {}
             
-            # Find next available server number
-            server_count = sum(1 for key in config['Connexion'] if key.startswith('cab_server_url_'))
-            new_key = f'cab_server_url_{server_count + 1}'
+            # Use the number after the highest one in use: counting the keys
+            # would reuse (and overwrite) a number once a server was deleted.
+            numbers = [
+                int(key.rsplit('_', 1)[1])
+                for key in config['Connexion']
+                if key.startswith('cab_server_url_')
+                and key.rsplit('_', 1)[1].isdigit()
+            ]
+            new_key = f'cab_server_url_{max(numbers, default=0) + 1}'
             
             config['Connexion'][new_key] = url
             
@@ -203,30 +214,92 @@ class Communicate:
         Returns:
             tuple: Login URL and authorization status (bool).
         """
-        # url = self.outputs_config['Connexion']['login_url']
         url = self.cab_url + self.outputs_config['Connexion']['login_port']
+        self._credentials = (username, password)
+        self._request_token({
+            "username": username,
+            "password": password,
+            "grant_type": "password",
+            "clientId": "opfab-client",
+        })
+        logging.info("Login successful on %s", url)
+        return url, self.acces_token is not None
 
-        payload = (
-            f"username={username}&password={password}&grant_type=password&clientId=opfab-client"
-        )
+    # Seconds before expiry at which the access token is proactively renewed
+    TOKEN_REFRESH_MARGIN = 30
+
+    def _request_token(self, form):
+        """
+        Requests a token from the InteractiveAI auth endpoint and stores
+        the access token, the refresh token and their expiry times.
+        Raises on HTTP errors.
+        """
+        url = self.cab_url + self.outputs_config['Connexion']['login_port']
         headers = {
             'Authorization': 'Basic b3BmYWItY2xpZW50Om9wZmFiLWtleWNsb2FrLXNlY3JldA==',
             'Content-Type': 'application/x-www-form-urlencoded'
         }
-
-        response = requests.request(
-            "POST", url, headers=headers, data=payload, timeout=15)
-        print(response.text)
+        response = requests.post(url, headers=headers, data=form, timeout=15)
         response.raise_for_status()
-        # print(response.json())
-        logging.info("Login status message: %s", response)
-        logging.info("Login response.reason: %s", response.reason)
-        self.acces_token = response.json().get("access_token")
-        # print(self.acces_token)
-        authorization = False
-        if self.acces_token is not None:
-            authorization = True
-        return url, authorization
+        body = response.json()
+        now = time.time()
+        self.acces_token = body.get("access_token")
+        self.refresh_token = body.get("refresh_token")
+        self.token_expires_at = now + float(body.get("expires_in", 300))
+        self.refresh_expires_at = now + float(body.get("refresh_expires_in", 0) or 0)
+
+    def _renew_token(self):
+        """
+        Renews the access token: first with the refresh token, then, if that
+        fails (e.g. refresh token expired), by logging in again with the
+        session credentials. Returns True on success.
+        """
+        if self.refresh_token and time.time() < self.refresh_expires_at:
+            try:
+                self._request_token({
+                    "grant_type": "refresh_token",
+                    "refresh_token": self.refresh_token,
+                    "clientId": "opfab-client",
+                })
+                logging.info("InteractiveAI access token refreshed.")
+                return True
+            except Exception as e:
+                logging.warning("Token refresh failed (%s), trying a new login.", e)
+        if self._credentials:
+            try:
+                username, password = self._credentials
+                self._request_token({
+                    "username": username,
+                    "password": password,
+                    "grant_type": "password",
+                    "clientId": "opfab-client",
+                })
+                logging.info("Re-logged in to InteractiveAI, new access token obtained.")
+                return True
+            except Exception as e:
+                logging.error("Re-login to InteractiveAI failed: %s", e)
+        return False
+
+    def _post_with_auth(self, url, data):
+        """
+        POSTs JSON data to InteractiveAI with a valid bearer token.
+        Renews the token shortly before it expires, and retries once
+        after a 401 response.
+        """
+        if self.acces_token and time.time() > self.token_expires_at - self.TOKEN_REFRESH_MARGIN:
+            self._renew_token()
+
+        def _post():
+            headers = {
+                'Authorization': f"Bearer {self.acces_token}",
+                'Content-Type': 'application/json'
+            }
+            return requests.post(url, headers=headers, data=data, timeout=15)
+
+        response = _post()
+        if response.status_code == 401 and self._renew_token():
+            response = _post()
+        return response
 
     def environment_state_payload(self, obs, env_identity, recorder):
         """Builds the `environment_state` envelope, or None if disabled/unavailable."""
@@ -274,12 +347,7 @@ class Communicate:
                 "data": data,
                 "use_case": "PowerGrid"
             })
-            headers = {
-                'Authorization': f"Bearer {self.acces_token}",
-                'Content-Type': 'application/json'
-            }
-            response = requests.request(
-                "POST", url, headers=headers, data=payload, timeout=15)
+            response = self._post_with_auth(url, payload)
             response.raise_for_status()
             logging.info("Context sent successfully.")
         except Exception as e:
@@ -296,6 +364,7 @@ class Communicate:
             obs: The current observation of the network.
             scn_first_step: First step of the scenario.
         """
+        response_payload = None
         try:
             # Payload updating for same events detected
             try:
@@ -312,18 +381,12 @@ class Communicate:
                 if self.cab_api_on is True:
                     url = self.cab_url + \
                         self.outputs_config['Outputs']['Events']['event_port']
-                    headers = {
-                        'Authorization': f"Bearer {self.acces_token}",
-                        'Content-Type': 'application/json'
-                    }
-                    response = requests.request("POST",
-                                                url,
-                                                headers=headers,
-                                                data=json.dumps(self.payload),
-                                                timeout=15)
+                    response = self._post_with_auth(
+                        url, json.dumps(self.payload))
                     # logging.info("FULL EVENT : %s", self.payload)
                     # print(response.text)
                     response.raise_for_status()
+                    response_payload = response.json()
                 text = self.payload["title"]
 
                 if self.cab_api_on is True:
@@ -348,6 +411,7 @@ class Communicate:
         except Exception as e:
             logging.error(e)
             logging.info("The event's follow-up is not working")
+        return response_payload
 
     def send_event_online(self,
                           context_date,
@@ -380,6 +444,7 @@ class Communicate:
             case_anticip: Flag for anticipation case (default is False).
             case_line_lost: Flag for line lost case (default is False).
         """
+        event_response = None
         if zone is None:
             zone = []
         if line is None:
@@ -411,7 +476,9 @@ class Communicate:
 
                 payload = json.dumps(payload_dict)
                 # print(f"Overload description: {payload}")
-                self.send_payload_and_store_it(payload, obs, scn_first_step)
+                event_response = self.send_payload_and_store_it(
+                    payload, obs, scn_first_step
+                )
             except Exception as e:
                 logging.error(e)
 
@@ -526,6 +593,28 @@ class Communicate:
             except Exception as e:
                 logging.error(e)
 
+        return event_response
+
+    def send_failure_forecast_event(self,
+                                    context_date,
+                                    scn_first_step,
+                                    forecast,
+                                    parent_event_id,
+                                    obs,
+                                    line_name,
+                                    img_b64=None):
+        """Send a failure forecast linked to its overload parent event."""
+        payload_dict = build_failure_forecast_event(
+            context_date,
+            forecast,
+            parent_event_id,
+            line_name,
+            img_b64,
+        )
+        return self.send_payload_and_store_it(
+            json.dumps(payload_dict), obs, scn_first_step
+        )
+
     def issues_follow_up(self):
         """
         Updates the list of ongoing issues in the simulator.
@@ -553,17 +642,8 @@ class Communicate:
                 try:
                     url = self.cab_url + \
                         self.outputs_config['Outputs']['Events']['event_port']
-                    headers = {
-                        'Authorization': f"Bearer {self.acces_token}",
-                        'Content-Type': 'application/json'
-                    }
-                    # print(f"Restoration =  {payload}")
                     if self.cab_api_on is True:
-                        response = requests.request("POST",
-                                                    url,
-                                                    headers=headers,
-                                                    data=payload,
-                                                    timeout=15)
+                        response = self._post_with_auth(url, payload)
                         # print(response.text)
                         # response.raise_for_status()
                     test = value["title"]

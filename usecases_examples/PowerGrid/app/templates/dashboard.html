@@ -454,6 +454,8 @@
                 <form action="{{ url_for('edit_simulation_settings') }}" method="post">
                     <label for="scenario_first_step">Scenario first step [step]</label>
                     <input type="number" id="scenario_first_step" name="scenario_first_step" value="{{ config['scenario_first_step'] }}" required>
+                    <label for="scenario_last_step">Scenario last step [step] (0 = until the end)</label>
+                    <input type="number" min="0" id="scenario_last_step" name="scenario_last_step" value="{{ config.get('scenario_last_step', 0) }}">
                     <label for="stepDuration_s">Time step duration [second]</label>
                     <input type="number" step="any" min="0" id="stepDuration_s" name="stepDuration_s" value="{{ config['stepDuration_s'] }}" required>
                     <label for="tempo">Context sending frequency to InteractiveAI [step]</label>
@@ -568,10 +570,35 @@
                     }
                 };
 
+                // The simulation runs on the server independently of this
+                // connection. If the connection drops, the browser reconnects
+                // on its own and the server resumes after the last message
+                // received (Last-Event-ID), so do not close it here.
+                let reconnecting = false;
+                eventSource.onopen = function() {
+                    if (reconnecting) {
+                        addMessage('Reconnected to the simulator.');
+                        reconnecting = false;
+                    }
+                };
                 eventSource.onerror = function(err) {
-                    console.error('EventSource failed:', err);
-                    eventSource.close();
-                    eventSource = null;
+                    if (eventSource.readyState === EventSource.CLOSED) {
+                        // The server ended the stream for good (the run is over).
+                        console.log('Simulation stream closed by the server.');
+                        eventSource = null;
+                        startButton.disabled = false;
+                        const pauseBtn = document.getElementById('pauseResumeButton');
+                        pauseBtn.disabled = true;
+                        pauseBtn.textContent = 'Pause';
+                        isPaused = false;
+                        enableSidebar();
+                        return;
+                    }
+                    if (!reconnecting) {
+                        console.warn('Connection to the simulator lost, reconnecting:', err);
+                        addMessage('Connection to the simulator lost, reconnecting...');
+                        reconnecting = true;
+                    }
                 };
 
                 startButton.disabled = true; // Disable the button after starting
@@ -581,6 +608,15 @@
 
         document.getElementById('startButton').addEventListener('click', function() {
             disableSidebar();
+        });
+
+        // A simulation already running on the server (e.g. after a page
+        // reload or a new login): attach to it instead of waiting for Start.
+        const simulationRunning = {{ 'true' if simulation_running else 'false' }};
+        document.addEventListener('DOMContentLoaded', function() {
+            if (simulationRunning) {
+                startButton.click();
+            }
         });
 
         function addEventCard(content) {
