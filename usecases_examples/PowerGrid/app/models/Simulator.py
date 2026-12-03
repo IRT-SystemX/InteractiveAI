@@ -98,6 +98,14 @@ class Simulator:
         self.agent_reco = None
         self.failure_forecast = None
         self.socketio = socketio
+        # _load_lock serializes (re)loads. _not_loading is set only while no
+        # load is running or queued (_pending_loads == 0), so the event stream
+        # waits for every requested load instead of reading a half-built state.
+        self._load_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending_loads = 0
+        self._not_loading = threading.Event()
+        self._not_loading.set()
 
     def list_scenarios(self):
         """
@@ -132,7 +140,63 @@ class Simulator:
             with open(config_path, 'w', encoding='utf-8') as config_file:
                 toml.dump(self.config, config_file)
 
+    def _begin_load(self):
+        with self._pending_lock:
+            self._pending_loads += 1
+            self._not_loading.clear()
+
+    def _end_load(self):
+        with self._pending_lock:
+            self._pending_loads -= 1
+            if self._pending_loads == 0:
+                self._not_loading.set()
+
+    def is_loading(self):
+        """Whether a load is running or queued."""
+        return not self._not_loading.is_set()
+
+    def _run_load(self, com, session):
+        try:
+            with self._load_lock:
+                return self._initialize_simulation(com, session)
+        finally:
+            self._end_load()
+
     def initialize_simulation(self, com, session):
+        """
+        Load the simulation, one load at a time.
+
+        A second request (e.g. a double click on Connect) waits for the
+        running load instead of building the environment in parallel on the
+        same Simulator.
+        """
+        self._begin_load()
+        return self._run_load(com, session)
+
+    def start_loading(self, com, before_load=None):
+        """
+        Load the simulation in a background thread and return at once.
+
+        Loading can take tens of seconds (e.g. while the failure forecast
+        models are still being preloaded after a restart). Holding the HTTP
+        request open that long lets proxies drop it before the redirect to the
+        dashboard arrives. The load is marked as pending before this returns,
+        so a Start right after it waits for the load. before_load, if given,
+        runs in the loading thread first (e.g. to stop a running simulation).
+        """
+        self._begin_load()
+
+        def _load():
+            try:
+                if before_load is not None:
+                    before_load()
+                self._run_load(com, {})
+            except Exception:
+                logging.exception("Loading the simulation failed")
+
+        threading.Thread(target=_load, name="simulation-load", daemon=True).start()
+
+    def _initialize_simulation(self, com, session):
         """
         Initialize the simulation with configuration parameters.
 
@@ -216,6 +280,22 @@ class Simulator:
         Yields:
             str: Status updates and messages for the simulation interface.
         """
+        if not self._not_loading.is_set():
+            message = {
+                "div": "message-container",
+                "content": "The simulation is still loading. It will start as soon as it is ready."
+            }
+            yield f"data: {json.dumps(message)}\n\n"
+            while not self._not_loading.wait(1):
+                yield ": keepalive\n\n"
+        if self.listen is None:
+            logging.error("Start requested but no simulation is loaded.")
+            message = {
+                "div": "message-container",
+                "content": "No simulation is loaded. Log in again to load one."
+            }
+            yield f"data: {json.dumps(message)}\n\n"
+            return
         set_pause(False)
         paris_timezone = timezone(timedelta(hours=2))
         date = datetime.now(paris_timezone)

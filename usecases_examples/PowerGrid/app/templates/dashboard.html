@@ -568,10 +568,35 @@
                     }
                 };
 
+                // The simulation runs on the server independently of this
+                // connection. If the connection drops, the browser reconnects
+                // on its own and the server resumes after the last message
+                // received (Last-Event-ID), so do not close it here.
+                let reconnecting = false;
+                eventSource.onopen = function() {
+                    if (reconnecting) {
+                        addMessage('Reconnected to the simulator.');
+                        reconnecting = false;
+                    }
+                };
                 eventSource.onerror = function(err) {
-                    console.error('EventSource failed:', err);
-                    eventSource.close();
-                    eventSource = null;
+                    if (eventSource.readyState === EventSource.CLOSED) {
+                        // The server ended the stream for good (the run is over).
+                        console.log('Simulation stream closed by the server.');
+                        eventSource = null;
+                        startButton.disabled = false;
+                        const pauseBtn = document.getElementById('pauseResumeButton');
+                        pauseBtn.disabled = true;
+                        pauseBtn.textContent = 'Pause';
+                        isPaused = false;
+                        enableSidebar();
+                        return;
+                    }
+                    if (!reconnecting) {
+                        console.warn('Connection to the simulator lost, reconnecting:', err);
+                        addMessage('Connection to the simulator lost, reconnecting...');
+                        reconnecting = true;
+                    }
                 };
 
                 startButton.disabled = true; // Disable the button after starting
@@ -581,6 +606,15 @@
 
         document.getElementById('startButton').addEventListener('click', function() {
             disableSidebar();
+        });
+
+        // A simulation already running on the server (e.g. after a page
+        // reload or a new login): attach to it instead of waiting for Start.
+        const simulationRunning = {{ 'true' if simulation_running else 'false' }};
+        document.addEventListener('DOMContentLoaded', function() {
+            if (simulationRunning) {
+                startButton.click();
+            }
         });
 
         function addEventCard(content) {
