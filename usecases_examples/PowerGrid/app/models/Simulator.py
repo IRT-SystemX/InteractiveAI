@@ -320,7 +320,28 @@ class Simulator:
             "OVERRIDDEN": "Recommendation overridden by scenario script ✗",
         }
 
+        # Optional end of the run: 0 (or absent) runs until the end of the
+        # scenario. The check is made at the start of each iteration, so the
+        # last step is fully processed (its contexts and events sent) first.
+        last_step = int(self.config.get('scenario_last_step', 0) or 0)
+
         while not done:
+            if last_step and self.obs.current_step >= last_step:
+                logging.info("Scenario last step %s reached, the simulation stops.",
+                             last_step)
+                message = {
+                    "div": "message-container",
+                    "content": f"The simulation reached its last step ({last_step}) "
+                               "and stopped. Change it in the simulation settings "
+                               "(0 runs until the end of the scenario)."
+                }
+                yield f"data: {json.dumps(message)}\n\n"
+                status = {
+                    "div": "status-div",
+                    "content": f"Simulation ended at step {self.obs.current_step}"
+                }
+                yield f"data: {json.dumps(status)}\n\n"
+                break
             context_date = date + timedelta(minutes=float(5))*step_counter
             img_b64_current = None
             img_b64_forecast = None

@@ -189,6 +189,7 @@ def edit_simulation_settings():
         'step_start_security_analysis': int(request.form['step_start_security_analysis']),
         'stepDuration_s': float(request.form['stepDuration_s']),
         'scenario_first_step': int(request.form['scenario_first_step']),
+        'scenario_last_step': int(request.form.get('scenario_last_step') or 0),
     }
     new_tempo = int(request.form['tempo'])
     simu.load_and_edit_config(new_params)
