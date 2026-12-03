@@ -8,7 +8,8 @@ from flask import Response, stream_with_context, flash
 from flask_socketio import SocketIO
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.models.Communicate import Communicate
-from app.models.Simulator import Simulator, preload_failure_forecast
+from app.models.Simulator import (Simulator, preload_failure_forecast,
+                                  failure_forecast_preload_status)
 from app.models.recommendation_store import store as recommendation_store
 from config.config import logging, set_pause
 
@@ -48,6 +49,12 @@ if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
 @app.before_request
 def _preload_on_first_request():
     preload_failure_forecast()
+
+
+@app.route('/preload_status')
+def preload_status():
+    """Tell the login page whether the failure forecast models are loaded."""
+    return jsonify(failure_forecast_preload_status())
 
 
 @app.route("/")

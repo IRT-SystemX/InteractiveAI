@@ -35,6 +35,13 @@ def failure_forecast_artifact_dir(config):
 
 _preload_lock = threading.Lock()
 _preload_started = False
+_preload_status = {"status": "idle", "error": None}
+
+
+def failure_forecast_preload_status():
+    """Preload state for the login page: idle, loading, ready or failed."""
+    with _preload_lock:
+        return dict(_preload_status)
 
 
 def preload_failure_forecast(config_path="config/CONFIG.toml"):
@@ -51,16 +58,21 @@ def preload_failure_forecast(config_path="config/CONFIG.toml"):
         if _preload_started:
             return
         _preload_started = True
+        _preload_status.update(status="loading", error=None)
 
     def _load():
         try:
             artifact_dir = failure_forecast_artifact_dir(toml.load(config_path))
             started = time.time()
             load_artifacts(artifact_dir)
+            with _preload_lock:
+                _preload_status.update(status="ready", error=None)
             logging.info("Failure forecast artifacts preloaded from %s in %.1f s",
                          artifact_dir, time.time() - started)
         except Exception as exc:
             logging.error("Failure forecast preload failed: %s", exc)
+            with _preload_lock:
+                _preload_status.update(status="failed", error=str(exc))
 
     threading.Thread(target=_load, name="failure-forecast-preload",
                      daemon=True).start()
