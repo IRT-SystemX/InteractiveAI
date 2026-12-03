@@ -1,6 +1,5 @@
 import os
 import time
-import os
 from datetime import datetime, timedelta, timezone
 import grid2op
 from grid2op.Chronics.handlers import PerfectForecastHandler, CSVHandler
