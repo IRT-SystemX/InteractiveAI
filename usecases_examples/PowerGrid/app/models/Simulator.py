@@ -98,6 +98,11 @@ class Simulator:
         self.agent_reco = None
         self.failure_forecast = None
         self.socketio = socketio
+        # Serializes (re)loads, and is set while no load is in progress, so the
+        # event stream can wait for a load instead of reading a half-built state.
+        self._load_lock = threading.Lock()
+        self._not_loading = threading.Event()
+        self._not_loading.set()
 
     def list_scenarios(self):
         """
@@ -133,6 +138,21 @@ class Simulator:
                 toml.dump(self.config, config_file)
 
     def initialize_simulation(self, com, session):
+        """
+        Load the simulation, one load at a time.
+
+        A second request (e.g. a double click on Connect) waits for the
+        running load instead of building the environment in parallel on the
+        same Simulator.
+        """
+        with self._load_lock:
+            self._not_loading.clear()
+            try:
+                return self._initialize_simulation(com, session)
+            finally:
+                self._not_loading.set()
+
+    def _initialize_simulation(self, com, session):
         """
         Initialize the simulation with configuration parameters.
 
@@ -216,6 +236,22 @@ class Simulator:
         Yields:
             str: Status updates and messages for the simulation interface.
         """
+        if not self._not_loading.is_set():
+            message = {
+                "div": "message-container",
+                "content": "The simulation is still loading. It will start as soon as it is ready."
+            }
+            yield f"data: {json.dumps(message)}\n\n"
+            while not self._not_loading.wait(1):
+                yield ": keepalive\n\n"
+        if self.listen is None:
+            logging.error("Start requested but no simulation is loaded.")
+            message = {
+                "div": "message-container",
+                "content": "No simulation is loaded. Log in again to load one."
+            }
+            yield f"data: {json.dumps(message)}\n\n"
+            return
         set_pause(False)
         paris_timezone = timezone(timedelta(hours=2))
         date = datetime.now(paris_timezone)
