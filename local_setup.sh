@@ -332,6 +332,8 @@ main() {
   if (( A3S_MODE )); then
     log "Using A3S for recommendations"
     export RL_AGENT_API_URL="${A3S_URL:-$A3S_DEFAULT_URL}"
+    # A3S rolls each candidate out over several steps: the 30 s default cuts it off
+    export RL_AGENT_TIMEOUT="${RL_AGENT_TIMEOUT:-110}"
     require_a3s
     ok "recommendation service will call $RL_AGENT_API_URL"
   fi

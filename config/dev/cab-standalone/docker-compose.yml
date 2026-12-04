@@ -205,9 +205,15 @@ services:
       - RL_AGENT_3_API_URL=${RL_AGENT_3_API_URL:-}
       - RL_AGENT_3_API_TOKEN=${RL_AGENT_3_API_TOKEN:-}
       - RL_AGENT_3_NAME=${RL_AGENT_3_NAME:-GNN agent}
+      # A3S (agent-as-a-service): rolls each candidate out over several steps
+      - RL_AGENT_4_API_URL=${RL_AGENT_4_API_URL:-}
+      - RL_AGENT_4_API_TOKEN=${RL_AGENT_4_API_TOKEN:-}
+      - RL_AGENT_4_NAME=${RL_AGENT_4_NAME:-A3S}
       # Seconds per agent (RL_AGENT[_<n>]_TIMEOUT, 30 by default): the GNN agent
       # takes ~15 s on a stressed grid. nginx /cab_recommendation/ allows 120 s.
       - RL_AGENT_3_TIMEOUT=${RL_AGENT_3_TIMEOUT:-60}
+      # A3S replays the episode, then rolls 6 steps out: give it room, under nginx's 120 s
+      - RL_AGENT_4_TIMEOUT=${RL_AGENT_4_TIMEOUT:-110}
       # The first agent's (an A3S needs ~120); empty = 30
       - RL_AGENT_TIMEOUT=${RL_AGENT_TIMEOUT:-30}
     command: sh -c "./entrypoint.sh"
