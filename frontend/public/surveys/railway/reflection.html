@@ -85,13 +85,59 @@
   <button type="button" id="submit">Weiter</button>
 
   <script>
-    const QUESTIONS = [
-      "Auf welche Logik habe ich mich gestützt?",
-      "Welche Informationen fehlten, die mir geholfen hätten?",
-      "Welche Faktoren habe ich für meine Entscheidung berücksichtigt?",
-      "Was ist die wichtigste Erkenntnis für das nächste Mal?",
-      "Gab es ein Bauchgefühl, das ich ignoriert habe?"
-    ];
+    // The language comes from ?lang= (de, en, fr), set by the chainer's Railway chain; German otherwise
+    const TEXT = {
+      de: {
+        title: "Reflexionsfragen",
+        intro: "Bitte denken Sie an die Szenarien zurück, die Sie eben gespielt haben, und beantworten Sie " +
+          "die folgenden Fragen in eigenen Worten. Alle Antworten sind freiwillig.",
+        placeholder: "Ihre Antwort...",
+        submit: "Weiter",
+        questions: [
+          "Auf welche Logik habe ich mich gestützt?",
+          "Welche Informationen fehlten, die mir geholfen hätten?",
+          "Welche Faktoren habe ich für meine Entscheidung berücksichtigt?",
+          "Was ist die wichtigste Erkenntnis für das nächste Mal?",
+          "Gab es ein Bauchgefühl, das ich ignoriert habe?"
+        ]
+      },
+      en: {
+        title: "Reflection questions",
+        intro: "Please think back to the scenarios you have just played and answer the following " +
+          "questions in your own words. All answers are optional.",
+        placeholder: "Your answer...",
+        submit: "Next",
+        questions: [
+          "What logic did I rely on?",
+          "What information was missing that would have helped me?",
+          "Which factors did I take into account in my decision?",
+          "What is the most important lesson for next time?",
+          "Was there a gut feeling that I ignored?"
+        ]
+      },
+      fr: {
+        title: "Questions de réflexion",
+        intro: "Repensez aux scénarios que vous venez de jouer et répondez aux questions suivantes " +
+          "avec vos propres mots. Toutes les réponses sont facultatives.",
+        placeholder: "Votre réponse...",
+        submit: "Suivant",
+        questions: [
+          "Sur quelle logique me suis-je appuyé(e) ?",
+          "Quelles informations m'ont manqué, qui m'auraient aidé(e) ?",
+          "Quels facteurs ai-je pris en compte dans ma décision ?",
+          "Quel est l'enseignement le plus important pour la prochaine fois ?",
+          "Y a-t-il eu une intuition que j'ai ignorée ?"
+        ]
+      }
+    };
+    const lang = new URLSearchParams(window.location.search).get("lang");
+    const text = TEXT[lang] || TEXT.de;
+    const QUESTIONS = text.questions;
+    document.documentElement.lang = TEXT[lang] ? lang : "de";
+    document.title = text.title;
+    document.querySelector("h1").textContent = text.title;
+    document.querySelector(".section p").textContent = text.intro;
+    document.getElementById("submit").textContent = text.submit;
 
     const form = document.getElementById("reflection");
     QUESTIONS.forEach((question, i) => {
@@ -102,7 +148,7 @@
       label.textContent = `${i + 1}. ${question}`;
       const answer = document.createElement("textarea");
       answer.id = `q${i}`;
-      answer.placeholder = "Ihre Antwort...";
+      answer.placeholder = text.placeholder;
       div.append(label, answer);
       form.append(div);
     });
