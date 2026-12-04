@@ -45,9 +45,14 @@ echo "HOST_IP=${HOST_IP}" >> .env
 
 # Secrets — sourced from .secrets if present (gitignored), otherwise from shell env
 # In CI these are injected by GitHub Actions as environment variables.
+# An RL_AGENT_API_URL already in the environment wins over the file: that is how
+# `local_setup.sh --a3s` points this stack at a running A3S without editing
+# .secrets, and it would otherwise be silently overwritten here.
+_ENV_RL_AGENT_API_URL="${RL_AGENT_API_URL:-}"
 if [[ -f .secrets ]]; then
   source .secrets
 fi
+RL_AGENT_API_URL="${_ENV_RL_AGENT_API_URL:-${RL_AGENT_API_URL:-}}"
 echo "RL_AGENT_API_URL=${RL_AGENT_API_URL:-https://interactiveagent.passerelle.irt-systemx.fr/api/v1/recommendation}" >> .env
 echo "RL_AGENT_API_TOKEN=${RL_AGENT_API_TOKEN:-}" >> .env
 echo "RL_AGENT_NAME=${RL_AGENT_NAME:-}" >> .env
@@ -60,6 +65,11 @@ echo "RL_AGENT_3_API_URL=${RL_AGENT_3_API_URL:-}" >> .env
 echo "RL_AGENT_3_API_TOKEN=${RL_AGENT_3_API_TOKEN:-}" >> .env
 echo "RL_AGENT_3_NAME=${RL_AGENT_3_NAME:-}" >> .env
 echo "RL_AGENT_3_TIMEOUT=${RL_AGENT_3_TIMEOUT:-}" >> .env
+echo "RL_AGENT_TIMEOUT=${RL_AGENT_TIMEOUT:-}" >> .env
+echo "RL_AGENT_4_API_URL=${RL_AGENT_4_API_URL:-}" >> .env
+echo "RL_AGENT_4_API_TOKEN=${RL_AGENT_4_API_TOKEN:-}" >> .env
+echo "RL_AGENT_4_NAME=${RL_AGENT_4_NAME:-}" >> .env
+echo "RL_AGENT_4_TIMEOUT=${RL_AGENT_4_TIMEOUT:-}" >> .env
 echo "VITE_POWERGRID_SIMU=${VITE_POWERGRID_SIMU:-/powergrid-simu}" >> .env
 echo "POWERGRID_SIMU_UPSTREAM=${POWERGRID_SIMU_UPSTREAM:-http://host.docker.internal:5122/}" >> .env
 echo "VITE_RAILWAY_SIMU=${VITE_RAILWAY_SIMU:-/railway-simu}" >> .env

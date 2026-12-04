@@ -15,6 +15,8 @@ export type RecommendationAsk<E extends Entity = Entity> = {
   cognitive_snapshot?: CognitiveSnapshot
   /** Ids of the agents to ask; all of them when absent */
   agents?: Agent['id'][]
+  /** Optional tuning, e.g. kpi_prediction_steps for A3S; other agents ignore it */
+  options?: { kpi_prediction_steps?: number }
 }
 
 export function getRecommendation<E extends Entity = Entity>(payload: RecommendationAsk<E>) {

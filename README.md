@@ -68,6 +68,8 @@ git clone [repo-url]
 InteractiveAI offers versatile deployment options, leveraging either Docker or Kubernetes. The primary method entails initiating InteractiveAI via Docker to launch all services concurrently. However, recognizing potential resource strain in this mode, we've introduced alternative configurations. These configurations enable selective startup of essential services with minimal dependencies, catering to streamlined versions of certain APIs.
 Below are the steps to start all services. For other methods, please consult the developer guide.
 
+> **_NOTE:_** `./local_setup.sh` runs all the steps below (`./local_stop.sh` stops everything). With `--a3s`, recommendations come from a running [A3S](https://github.com/enlite-ai/agent-as-a-service-4-interactive-ai) instead of the expert agent.
+
 ### Running All Services (Dev Mode)
 
 1. **Set-up environment variables**
@@ -237,6 +239,55 @@ Then (re)run `./docker-compose.sh` so `cab_recommendation` picks up the values. 
 public deployments, use the corresponding `RL_AGENT_API_URL` from step 1 of
 [Running All Services](#running-all-services-dev-mode) instead.
 
+### A3S: multi-step recommendations (PowerGrid)
+
+[A3S](https://github.com/enlite-ai/agent-as-a-service-4-interactive-ai) (agent-as-a-service) is a
+recommendation agent that looks ahead. The simulator publishes an `environment_state` with each
+context (the environment's identity and the actions played since reset; see `serialize_env_state` in
+`usecases_examples/PowerGrid/config/API_POWERGRID_CAB.toml`). A3S replays it to rebuild the same grid,
+proposes candidate actions, and follows its policy for `kpi_prediction_steps` steps after each one
+(6, sent by the frontend). The Assistant panel lists step 1 of each candidate, and the KPI projection
+chart below it shows where each one leads.
+
+**Run it** (on any machine the platform can reach; it listens on port 5010 and needs ~10 GB of disk
+for its image):
+
+```sh
+git clone https://github.com/enlite-ai/agent-as-a-service-4-interactive-ai.git a3s-service
+cd a3s-service
+
+# the T2.1 agent, `docker` branch, and its PPO model from the models-v1 release
+git clone --branch docker https://github.com/ainetus/T2.1_deep_expert.git resources/PowerGrid/T2.1_deep_expert
+curl -L -o /tmp/ppo.zip https://github.com/ainetus/T2.1_deep_expert/releases/download/models-v1/PPO_SB3_ai4realnet_small_models-v1.zip
+unzip -o /tmp/ppo.zip -d resources/PowerGrid/T2.1_deep_expert/PPO_SB3
+
+# the simulator files, from the checkout the PowerGrid simulator runs, so A3S replays the same grid
+SIM=<path to InteractiveAI>/usecases_examples/PowerGrid
+DST=resources/PowerGrid/PowerGridgrid2op_poc_simulator
+mkdir -p $DST
+cp $SIM/config/CONFIG.toml $DST/CONFIG_POWERGRID.toml
+cp -r $SIM/Ressources/env_ICAPS_input_data_test $SIM/Ressources/XD_silly_repo $DST/
+
+./docker/check_agents.sh t2.1
+./docker/local_setup.sh        # builds and starts it, ends with a health check
+```
+
+**Connect it** as a further agent, next to the others, in `config/dev/cab-standalone/.secrets`, then
+rerun `./docker-compose.sh` and `docker compose up -d`:
+
+```sh
+export RL_AGENT_4_API_URL=http://<A3S host>:5010/api/v1/recommendation
+export RL_AGENT_4_NAME="A3S"
+```
+
+A3S needs no token. It takes longer than the other agents, so it gets 110 s (`RL_AGENT_4_TIMEOUT`).
+Keep that under nginx's 120 s on `/cab_recommendation/`. On a single machine, `./local_setup.sh --a3s`
+uses it as the only agent instead.
+
+> **_NOTE:_** A3S and the simulator must use the same Grid2Op and LightSim2Grid versions (1.9.8 and
+> 0.7.5 today), or the replay computes a different grid.
+
+
 ### Default ports
 
 This project is based on a microservice architecture. Every service run on a specific port. Some of the default ports are as fellow:
@@ -250,6 +301,7 @@ Companion services for the PowerGrid use case run on the host (local dev) and ar
 containers via `host.docker.internal`:
 * PowerGrid simulator (provided example): 5122
 * PowerGrid expert agent API: 5123
+* A3S (agent-as-a-service): 5010
 
 The Railway simulator runs the same way, in its own compose on the host:
 * Railway simulator: 5124

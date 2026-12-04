@@ -153,6 +153,8 @@ export const useServicesStore = defineStore('services', () => {
     const payload: servicesApi.RecommendationAsk<E> = {
       event: getRootCard(event).data.metadata,
       context: contextForAgent as Context<E>,
+      // A3S rolls this out; other agents ignore it.
+      options: { kpi_prediction_steps: 6 },
       ...(agents?.length && { agents })
     }
     if (hasCognitiveConsent()) {
