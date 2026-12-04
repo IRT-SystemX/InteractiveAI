@@ -41,6 +41,9 @@
         </template>
         <template #footer="{ selected }">
           <div style="flex: none; overflow: auto">
+            <KpiProjectionChart
+              :recommendations="allRecommendations"
+              kpi-key="efficiency_of_the_reco" />
             <table v-if="recommendations.length">
               <thead>
                 <tr>
@@ -83,6 +86,8 @@ import Event from '@/components/organisms/CAB/Assistant/Event.vue'
 import Recommendations from '@/components/organisms/CAB/Assistant/Recommendations.vue'
 import { applyRecommendation } from '@/entities/PowerGrid/api'
 import AgentChoice from '@/entities/PowerGrid/CAB/AgentChoice.vue'
+import { branchKey } from '@/entities/PowerGrid/CAB/kpiProjection'
+import KpiProjectionChart from '@/entities/PowerGrid/CAB/KpiProjectionChart.vue'
 import { useAppStore } from '@/stores/app'
 import { useCardsStore } from '@/stores/cards'
 import { useServicesStore } from '@/stores/services'
@@ -100,7 +105,8 @@ const servicesStore = useServicesStore()
 const appStore = useAppStore()
 const cardsStore = useCardsStore()
 
-const recommendations = ref<Recommendation<'PowerGrid'>[]>([])
+// All rollout steps; `recommendations` below keeps only the applicable first step of each.
+const allRecommendations = ref<Recommendation<'PowerGrid'>[]>([])
 
 /**
  * The operator picks the agents to work with - one of them, or all of them -
@@ -143,7 +149,7 @@ async function fetchRecommendations() {
   // Asked again while agents are still answering: only the latest request counts
   request?.abort()
   const current = (request = new AbortController())
-  recommendations.value = []
+  allRecommendations.value = []
   pendingAgents.value = []
   failedAgents.value = []
   // Added as they come, so that one the operator has downvoted stays out
@@ -154,7 +160,7 @@ async function fetchRecommendations() {
     onUpdate: (job) => {
       const added = job.recommendations.filter((recommendation) => !seen.has(idOf(recommendation)))
       added.forEach((recommendation) => seen.add(idOf(recommendation)))
-      if (added.length) recommendations.value = [...recommendations.value, ...withUniqueTitles(added)]
+      if (added.length) allRecommendations.value = [...allRecommendations.value, ...withUniqueTitles(added)]
       const named = (status: string) =>
         job.agents.filter((agent) => agent.status === status).map((agent) => agent.name)
       pendingAgents.value = named('pending')
@@ -229,6 +235,13 @@ function formatKpi(key: string, recommendation: Recommendation) {
   const value = kpis?.[key]
   return isFinite(value) ? value.toFixed(4) : value
 }
+const recommendations = computed<Recommendation<'PowerGrid'>[]>({
+  get: () => allRecommendations.value.filter((r) => (r.step ?? 1) === 1),
+  set: (kept) => {
+    const branches = new Set(kept.map(branchKey))
+    allRecommendations.value = allRecommendations.value.filter((r) => branches.has(branchKey(r)))
+  }
+})
 
 watch(
   () => appStore._card,
@@ -274,7 +287,9 @@ async function onSelection(selected: any) {
     if (activeCard) cardsStore.resolveCriticality(activeCard)
     appStore.tab.assistant = 0
   } catch {
-    console.error('[PowerGrid][apply] failed — leaving card open for retry (error modal shown by http plugin)')
+    console.error(
+      '[PowerGrid][apply] failed — leaving card open for retry (error modal shown by http plugin)'
+    )
     // http plugin already shows an error modal — leave the card open so the user can retry
   }
 }

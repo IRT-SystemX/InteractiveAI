@@ -208,6 +208,8 @@ services:
       # Seconds per agent (RL_AGENT[_<n>]_TIMEOUT, 30 by default): the GNN agent
       # takes ~15 s on a stressed grid. nginx /cab_recommendation/ allows 120 s.
       - RL_AGENT_3_TIMEOUT=${RL_AGENT_3_TIMEOUT:-60}
+      # The first agent's (an A3S needs ~120); empty = 30
+      - RL_AGENT_TIMEOUT=${RL_AGENT_TIMEOUT:-30}
     command: sh -c "./entrypoint.sh"
     ports:
       - 5400:5000
