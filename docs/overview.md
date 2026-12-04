@@ -27,7 +27,7 @@ Pure software services (no AI) that underpin the supervision feature:
 
 ### AI / Business Services
 
-- **Recommendation Service** — Handles requests for AI-generated and ontology-based recommendations in response to events.
+- **Recommendation Service** — Asks the usecase's AI agents for recommendations in response to events.
 - **Knowledge Acquisition Service** — Manages the knowledge base (implicitly integrated into the Recommendation Service).
 - **Capitalization Service** — Collects and stores operator feedback (chosen/rejected recommendations) for future model improvement.
 

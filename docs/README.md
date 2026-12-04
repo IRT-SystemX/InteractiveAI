@@ -14,7 +14,7 @@ InteractiveAI is an open-source platform for monitoring and managing complex ind
 | [Event Service](./api/event-service.md) | Push events into the platform |
 | [Context Service](./api/context-service.md) | Push context updates to the platform |
 | [Historic Service](./api/historic-service.md) | Event and action log; report generation |
-| [Recommendation Service](./api/recommendation-service.md) | AI and ontology-based recommendations |
+| [Recommendation Service](./api/recommendation-service.md) | Recommendations from AI agents |
 | [Capitalization Service](./api/capitalization-service.md) | Operator feedback storage |
 
 ## Quick start
@@ -26,11 +26,11 @@ External systems only need to call two APIs:
 POST http://{Platform_Server}/cab_event/api/v1/events
 
 # 2. Send a context update
-POST http://{Platform_Server}/cab_context/api/v1/contexts
+POST http://{Platform_Server}/cabcontext/api/v1/contexts
 ```
 
 See [Getting Started](./getting-started.md) for full details, including the simulator callback endpoint you need to implement.
 
 ## Source
 
-Based on the [IRT-SystemX/InteractiveAI](https://github.com/ainetus/InteractiveAI) platform.
+Based on the [IRT-SystemX/InteractiveAI](https://github.com/IRT-SystemX/InteractiveAI) platform.

@@ -48,4 +48,4 @@ Content-Type: application/json
 
 ## Postman collection
 
-[Capitalisation-service.postman_collection.json](https://github.com/IRT-SystemX/InteractiveAI/blob/main/docs/postman_collections/Capitalisation-service.postman_collection.json)
+[Capitalisation-service.postman_collection.json](../postman_collections/Capitalisation-service.postman_collection.json)

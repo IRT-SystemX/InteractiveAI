@@ -92,4 +92,4 @@ On success, the API returns the created event object including its generated `id
 
 ## Postman collection
 
-[Event-service.postman_collection.json](https://github.com/IRT-SystemX/InteractiveAI/blob/main/docs/postman_collections/Event-service.postman_collection.json)
+[Event-service.postman_collection.json](../postman_collections/Event-service.postman_collection.json)

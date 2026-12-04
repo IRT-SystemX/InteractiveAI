@@ -2,7 +2,7 @@
 
 The Context Service collects and analyzes data related to the current operating environment: external conditions, controlled-system state, operator cognitive load, and mission parameters. The HMI module polls it continuously to display real-time context to the operator.
 
-**Base path:** `/cab_context/api/v1`
+**Base path:** `/cabcontext/api/v1`
 
 > **Authentication required** — All requests must include a bearer token in the `Authorization` header. See [Authentication](./authentication.md) for how to obtain one.
 ---
@@ -10,7 +10,7 @@ The Context Service collects and analyzes data related to the current operating 
 ## Send a context update
 
 ```http
-POST http://{Platform_Server}/cab_context/api/v1/contexts
+POST http://{Platform_Server}/cabcontext/api/v1/contexts
 Content-Type: application/json
 ```
 
@@ -81,7 +81,7 @@ As with events, the `data` field carries domain-specific context that the HMI us
 Called by the HMI module to get the context at a given point in time. The platform automatically filters results to the running use case of the connected operator.
 
 ```http
-GET http://{Platform_Server}/cab_context/api/v1/contexts/{date}
+GET http://{Platform_Server}/cabcontext/api/v1/context/{date}
 ```
 
 | Parameter | Location | Description |
@@ -92,4 +92,4 @@ GET http://{Platform_Server}/cab_context/api/v1/contexts/{date}
 
 ## Postman collection
 
-[Context-service.postman_collection.json](https://github.com/IRT-SystemX/InteractiveAI/blob/main/docs/postman_collections/Context-service.postman_collection.json)
+[Context-service.postman_collection.json](../postman_collections/Context-service.postman_collection.json)

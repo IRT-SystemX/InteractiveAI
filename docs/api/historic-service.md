@@ -2,14 +2,14 @@
 
 The Historic Service maintains a log of all events and operator actions. It is called automatically by the Event Service and the HMI module — external integrators generally do not need to call it directly. It is documented here for reference and for generating reports.
 
-**Base path:** `/api/v1`
+**Base path:** `/cabhistoric/api/v1`
 
 ---
 
 ## Write a trace
 
 ```http
-POST http://{Platform_Server}/api/v1/traces
+POST http://{Platform_Server}/cabhistoric/api/v1/traces
 Content-Type: application/json
 ```
 
@@ -37,7 +37,7 @@ Content-Type: application/json
 ```json
 {
   "step": "AWARD",
-  "use_case": "PowerGrid"
+  "use_case": "PowerGrid",
   "data": {
     "event_id": "evt_00312",
     "recommendation_id": "rec_00089",
@@ -53,16 +53,17 @@ Content-Type: application/json
 Returns traces within a time window. Results are automatically filtered to the running use case of the connected operator.
 
 ```http
-GET http://{Platform_Server}/api/v1/traces/{start_date}/&end_date={end_date}
+GET http://{Platform_Server}/cabhistoric/api/v1/traces?date_start={start_date}&date_end={end_date}&use_case={use_case}
 ```
 
 | Parameter | Location | Description |
 |---|---|---|
-| `start_date` | Path | ISO 8601 start of the time window |
-| `end_date` | Query | ISO 8601 end of the time window |
+| `date_start` | Query | *(Optional)* ISO 8601 start of the time window |
+| `date_end` | Query | *(Optional)* ISO 8601 end of the time window |
+| `use_case` | Query | *(Optional)* Only the traces of this use case |
 
 ---
 
 ## Postman collection
 
-[Historic-service.postman_collection.json](https://github.com/IRT-SystemX/InteractiveAI/blob/main/docs/postman_collections/Historic-service.postman_collection.json)
+[Historic-service.postman_collection.json](../postman_collections/Historic-service.postman_collection.json)
